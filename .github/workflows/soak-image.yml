@@ -1,0 +1,40 @@
+name: Soak and image
+
+# Started by hand only; `make check-all` runs the same checks locally.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - run: uv sync --locked
+      - run: uv run pytest -q -s tests/test_soak.py
+        env:
+          SOAK_SECONDS: "30"
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -f Containerfile -t agentbus-hub .
+      - name: The hub starts and answers
+        run: |
+          docker run -d --name hub -p 127.0.0.1:8765:8765 -e ADMIN_TOKEN=ci-only agentbus-hub
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8765/v1/health && exit 0
+            sleep 1
+          done
+          docker logs hub
+          exit 1

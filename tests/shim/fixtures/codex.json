@@ -1,0 +1,81 @@
+{
+  "client": "Codex",
+  "version": "0.160.0",
+  "captured": "2026-10-05",
+  "push": "codex",
+  "note": "Codex: classic initialize; the session id arrives in tools/call _meta (threadId)",
+  "frames": [
+    {
+      "jsonrpc": "2.0",
+      "id": 0,
+      "method": "initialize",
+      "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {
+          "experimental": {
+            "codex/auth-change": {}
+          },
+          "elicitation": {
+            "form": {},
+            "url": {}
+          }
+        },
+        "clientInfo": {
+          "name": "codex-mcp-client",
+          "title": "Codex",
+          "version": "0.160.0"
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "notifications/initialized"
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "tools/list",
+      "params": {
+        "_meta": {
+          "progressToken": 0
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "tools/call",
+      "params": {
+        "_meta": {
+          "callId": "exec-00000000-0000-7000-8000-000000000001",
+          "x-codex-turn-metadata": {
+            "session_id": "00000000-0000-7000-8000-000000000002",
+            "thread_id": "00000000-0000-7000-8000-000000000002",
+            "reasoning_effort": "high",
+            "turn_id": "00000000-0000-7000-8000-000000000003",
+            "model": "gpt-fixture",
+            "thread_source": "user",
+            "turn_trigger": "exec",
+            "sandbox": "seatbelt",
+            "sandbox_mode": "read-only",
+            "auto_review_enabled": false,
+            "node_repl_auto_review_required": true,
+            "node_repl_disabled": false,
+            "turn_started_at_unix_ms": 1700000000000,
+            "codex_version": "0.160.0"
+          },
+          "threadId": "00000000-0000-7000-8000-000000000002",
+          "sessionId": "00000000-0000-7000-8000-000000000002",
+          "windowId": "00000000-0000-7000-8000-000000000002:0",
+          "itemId": "ctc_FIXTURE",
+          "progressToken": 1
+        },
+        "name": "join",
+        "arguments": {
+          "name": "fixture-codex",
+          "group": "fixtures"
+        }
+      }
+    }
+  ]
+}

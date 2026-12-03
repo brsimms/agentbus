@@ -1,0 +1,123 @@
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from agentbus.hub.db import SCHEMA_VERSION, Database
+
+TABLES = {
+    "groups", "identities", "sessions", "threads", "participants", "messages", "deliveries",
+    "delivery_items", "receipts", "idempotency", "blobs", "events", "messages_fts",
+}  # fmt: skip
+
+
+@pytest.fixture
+def db(db_path: Path):
+    d = Database(db_path)
+    d.migrate()
+    yield d
+    d.close()
+
+
+def test_migrate_creates_schema(db: Database):
+    c = db.conn()
+    names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert names >= TABLES
+    assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert c.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+
+def test_migrate_is_idempotent(db_path: Path):
+    for _ in range(2):
+        d = Database(db_path)
+        d.migrate()
+        d.close()
+    d = Database(db_path)
+    assert d.conn().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    d.close()
+
+
+def test_migrate_refuses_unknown_version(db_path: Path):
+    c = sqlite3.connect(db_path)
+    c.execute("PRAGMA user_version=99")
+    c.close()
+    with pytest.raises(RuntimeError, match="schema version 99"):
+        Database(db_path).migrate()
+
+
+def _add_identity(c: sqlite3.Connection, iid: str, gid: str, name: str = "a") -> None:
+    c.execute(
+        "INSERT INTO identities (id, group_id, name, created_at) VALUES (?, ?, ?, 't')",
+        (iid, gid, name),
+    )
+
+
+def _seed_thread(db: Database) -> None:
+    with db.transaction() as c:
+        c.execute("INSERT INTO groups VALUES ('g_1', 'default', 0, 't')")
+        _add_identity(c, "i_1", "g_1")
+        c.execute(
+            "INSERT INTO threads (id, group_id, created_by, created_at, last_activity) "
+            "VALUES ('t_1', 'g_1', 'i_1', 't', 't')"
+        )
+
+
+def _insert_message(db: Database, mid: str, body: str) -> int:
+    with db.transaction() as c:
+        cur = c.execute(
+            "INSERT INTO messages (id, thread_id, group_id, from_identity, body, created_at) "
+            "VALUES (?, 't_1', 'g_1', 'i_1', ?, 't')",
+            (mid, body),
+        )
+        return cur.lastrowid
+
+
+def _fts(db: Database, q: str) -> list[int]:
+    rows = db.conn().execute("SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?", (q,))
+    return [r[0] for r in rows]
+
+
+def test_fts_triggers_track_insert_update_delete(db: Database):
+    _seed_thread(db)
+    s1 = _insert_message(db, "m_1", "the parser drops trailing commas")
+    s2 = _insert_message(db, "m_2", "looks good to me")
+    assert _fts(db, "parser") == [s1]
+    assert _fts(db, "good") == [s2]
+    with db.transaction() as c:
+        c.execute("UPDATE messages SET body = 'rewritten text' WHERE seq = ?", (s1,))
+    assert _fts(db, "parser") == []
+    assert _fts(db, "rewritten") == [s1]
+    with db.transaction() as c:
+        c.execute("DELETE FROM messages WHERE seq = ?", (s2,))
+    assert _fts(db, "good") == []
+
+
+def test_seq_is_monotonic_and_never_reused(db: Database):
+    _seed_thread(db)
+    a = _insert_message(db, "m_1", "a")
+    b = _insert_message(db, "m_2", "b")
+    with db.transaction() as c:
+        c.execute("DELETE FROM messages WHERE seq = ?", (b,))
+    assert _insert_message(db, "m_3", "c") > b > a
+
+
+def test_foreign_keys_enforced(db: Database):
+    with pytest.raises(sqlite3.IntegrityError), db.transaction() as c:
+        _add_identity(c, "i_x", "nope")
+
+
+def test_transaction_rolls_back_on_error(db: Database):
+    with pytest.raises(ZeroDivisionError), db.transaction() as c:
+        c.execute("INSERT INTO groups VALUES ('g_1', 'x', 0, 't')")
+        1 / 0  # noqa: B018
+    assert db.conn().execute("SELECT count(*) FROM groups").fetchone()[0] == 0
+
+
+def test_live_name_unique_but_retired_names_reusable(db: Database):
+    _seed_thread(db)
+    with pytest.raises(sqlite3.IntegrityError), db.transaction() as c:
+        _add_identity(c, "i_2", "g_1")
+    with db.transaction() as c:
+        c.execute("UPDATE identities SET retired_at = 't' WHERE id = 'i_1'")
+        _add_identity(c, "i_2", "g_1")

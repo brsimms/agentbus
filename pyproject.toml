@@ -1,0 +1,73 @@
+[project]
+name = "agentbus"
+version = "0.1.0"
+description = "A hub for coordinating coding agents over MCP"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["mcp", "agents", "claude-code", "codex", "multi-agent"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development",
+]
+dependencies = [
+    "fastapi>=0.142.2",
+    "httpx>=0.28.1",
+    # Pinned below 3: the shim's ack-after-flush (shim/acks.py AckingStdout) assumes the SDK's
+    # stdio transport writes each JSON-RPC frame with one write() and then calls flush(). Before
+    # raising the pin, run tests/shim/test_shim.py (the ack/flush tests),
+    # tests/shim/test_shim_process.py, and tools/client-probes/test_stdio_flush.py.
+    "mcp>=2.2,<3",
+    "pydantic>=2.13.5",
+    "python-ulid>=4.0.1",
+    "typer>=0.27.2",
+    "uvicorn>=0.54.0",
+]
+
+[project.urls]
+Repository = "https://github.com/brsimms/agentbus"
+Issues = "https://github.com/brsimms/agentbus/issues"
+
+[project.scripts]
+agentbus-hub = "agentbus.hub.app:main"
+bus-shim = "agentbus.shim.server:main"
+agentbus = "agentbus.cli.main:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentbus"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 60
+
+[dependency-groups]
+dev = [
+    "playwright>=1.63.0",
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+    "pytest-timeout>=2.4.0",
+    "ruff>=0.16.9",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tools/client-probes/*" = ["SIM117", "E501"]

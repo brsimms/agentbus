@@ -1,0 +1,22 @@
+# Codex in a container, talking to a hub on the host with nothing but BUS_URL and BUS_SECRET.
+# Build from the repo root:
+#   podman build -t agentbus-codex -f examples/codex-container/Containerfile .
+FROM python:3.12-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends curl git nodejs npm ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN npm install -g @openai/codex && pip install --no-cache-dir uv
+
+# The shim (and the repo, as review/work material) at /work/agentbus.
+COPY . /work/agentbus
+WORKDIR /work/agentbus
+RUN rm -rf .venv && uv sync --frozen
+
+# BUS_SECRET is passed at `podman run`; the hub is on the host.
+ENV BUS_URL=http://host.containers.internal:8765 \
+    BUS_CLIENT_TIMEOUT_S=600
+# Write Codex's MCP config at startup from the container's environment (BUS_SECRET is only
+# known at `podman run`), using the same block `agentbus setup codex` produces.
+COPY examples/codex-container/entrypoint.sh /usr/local/bin/entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+CMD ["bash"]

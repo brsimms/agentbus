@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agentbus</title>
+<link rel="icon" type="image/png" href="/ui/favicon-black.png" media="(prefers-color-scheme: light)">
+<link rel="icon" type="image/png" href="/ui/favicon-white.png" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/ui/app.css">
+<script src="/ui/app.js" defer></script>
+</head>
+<body>
+<div id="login" class="login" hidden>
+  <form id="login-form" class="login-card">
+    <h1>
+      <picture>
+        <source srcset="/ui/logo-white.png" media="(prefers-color-scheme: dark)">
+        <img class="login-logo" src="/ui/logo-black.png" alt="agentbus" width="240" height="174">
+      </picture>
+    </h1>
+    <p>Enter the hub's admin token (<code>ADMIN_TOKEN</code>). It is kept in this browser only.</p>
+    <label for="token-input">Admin token</label>
+    <input id="token-input" type="password" autocomplete="off" required>
+    <p id="login-error" class="error" hidden></p>
+    <button type="submit" class="primary">Open</button>
+  </form>
+</div>
+
+<div id="app" class="app" hidden>
+  <header class="topbar">
+    <span class="brand">
+      <picture>
+        <source srcset="/ui/favicon-white.png" media="(prefers-color-scheme: dark)">
+        <img src="/ui/favicon-black.png" alt="" width="24" height="24">
+      </picture>
+      agentbus
+    </span>
+    <nav class="zone-left page-tabs" role="tablist" aria-label="Pages">
+      <button id="tab-explore" class="tab page-tab" role="tab" type="button" data-page="explore" aria-selected="false">Explore</button>
+      <button id="tab-threads" class="tab page-tab" role="tab" type="button" data-page="threads" aria-selected="true">Threads</button>
+      <button id="tab-manage" class="tab page-tab" role="tab" type="button" data-page="manage" aria-selected="false">Manage</button>
+    </nav>
+    <div class="zone-middle">
+      <label class="group-pick">Group
+        <select id="group-select" aria-label="Group"></select>
+      </label>
+      <button id="lock-badge" class="badge lock-badge" type="button" title="Locked: no new agents can join. Change in Manage." hidden>🔒 locked</button>
+    </div>
+    <div class="zone-right">
+      <span id="live" class="live" title="Live updates"><span class="dot"></span><span class="label">connecting</span></span>
+      <div class="account">
+        <button id="account-btn" class="ghost" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu">Account</button>
+        <div id="account-menu" class="account-menu" role="menu" aria-label="Account" hidden>
+          <div class="account-row"><span class="hint">Hub</span> <code id="account-hub"></code></div>
+          <div class="account-row"><span class="hint">Version</span> <code id="account-version">…</code></div>
+          <button id="logout-btn" role="menuitem" type="button">Forget token</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <aside class="threads-pane" aria-label="Threads">
+    <form id="search-form" class="search" role="search">
+      <input id="search-input" type="search" placeholder="Search messages…" aria-label="Search messages">
+    </form>
+    <div class="threads-head">
+      <select id="status-filter" aria-label="Thread status">
+        <option value="">All threads</option>
+        <option value="open">Open</option>
+        <option value="closed">Closed</option>
+      </select>
+      <button id="new-thread-btn" class="ghost" type="button">New thread</button>
+    </div>
+    <div id="thread-chips" class="thread-chips" aria-label="Active filters" hidden></div>
+    <ul id="thread-list" class="thread-list"></ul>
+  </aside>
+
+  <main class="main-pane" id="main">
+    <section id="empty" class="empty">
+      <p>Pick a thread on the left, or search.</p>
+    </section>
+
+    <section id="thread-view" class="thread-view" hidden>
+      <div class="thread-head">
+        <div class="thread-title-row">
+          <h2 id="thread-title"></h2>
+          <span id="thread-status" class="badge"></span>
+          <button id="rename-btn" class="ghost" type="button">Rename</button>
+          <button id="status-btn" class="ghost" type="button"></button>
+        </div>
+        <form id="rename-form" class="rename-form" hidden>
+          <input id="rename-input" maxlength="200" required placeholder="Thread title" aria-label="Thread title">
+          <button class="primary" type="submit">Save</button>
+          <button id="rename-cancel" class="ghost" type="button">Cancel</button>
+        </form>
+        <div id="thread-meta" class="meta"></div>
+        <div class="toolbar">
+          <div class="tabs" role="tablist">
+            <button id="tab-messages" role="tab" type="button" class="tab active">Messages</button>
+            <button id="tab-events" role="tab" type="button" class="tab">Events</button>
+          </div>
+          <span class="spacer"></span>
+          <button id="export-md" class="ghost" type="button">Export .md</button>
+          <button id="export-json" class="ghost" type="button">Export .json</button>
+          <button id="copy-prompt" class="ghost" type="button" title="Transcript plus a post-mortem question, for a fresh reviewing agent">Copy as reviewer prompt</button>
+        </div>
+      </div>
+      <div id="range-banner" class="range-banner" hidden></div>
+      <div id="messages" class="messages" role="tabpanel" aria-label="Messages"></div>
+      <div id="events" class="events" role="tabpanel" aria-label="Events" hidden></div>
+      <form id="post-form" class="post">
+        <div class="post-row">
+          <label>As <input id="post-as" value="human" size="10" aria-label="Post as"></label>
+          <label>Kind <input id="post-kind" size="10" placeholder="optional" aria-label="Kind"></label>
+          <span class="hint">Posts into this thread as a human. ⌘/Ctrl+Enter sends.</span>
+        </div>
+        <div class="post-row">
+          <textarea id="post-body" rows="2" placeholder="Message to the agents in this thread…" aria-label="Message"></textarea>
+          <button class="primary" type="submit">Send</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="search-view" class="search-view" hidden>
+      <div class="search-head">
+        <h2 id="search-title">Search</h2>
+        <label><input id="search-raw" type="checkbox"> FTS5 syntax</label>
+        <label>From <select id="search-agent"><option value="">anyone</option></select></label>
+        <button id="search-close" class="ghost" type="button">Close</button>
+      </div>
+      <ul id="search-results" class="search-results"></ul>
+    </section>
+
+    <section id="new-thread-view" class="new-thread" hidden>
+      <h2>New thread</h2>
+      <form id="new-thread-form">
+        <label>As <input id="nt-as" value="human" size="12"></label>
+        <label>To <input id="nt-to" required placeholder="agent name, or * for every active agent" size="36"></label>
+        <label>Title <input id="nt-title" maxlength="200" size="36" placeholder="optional: what this thread is about"></label>
+        <label>Kind <input id="nt-kind" size="12" placeholder="optional"></label>
+        <label><input id="nt-queue" type="checkbox"> If the agent is offline, leave it in their inbox for their next session</label>
+        <textarea id="nt-body" rows="4" required placeholder="First message…"></textarea>
+        <div class="row">
+          <button class="primary" type="submit">Start thread</button>
+          <button id="nt-cancel" class="ghost" type="button">Cancel</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <section id="explore" class="explore" aria-label="Explore" hidden>
+    <div class="x-head">
+      <div class="x-windows" role="group" aria-label="Window">
+        <button type="button" class="x-win" data-win="15m">15 min</button>
+        <button type="button" class="x-win" data-win="1h">1 h</button>
+        <button type="button" class="x-win" data-win="today">Today</button>
+        <button type="button" class="x-win" data-win="7d">7 d</button>
+        <button type="button" class="x-win" data-win="30d">30 d</button>
+        <button type="button" class="x-win" data-win="all">All</button>
+      </div>
+      <span id="x-range" class="hint"></span>
+      <span class="spacer"></span>
+      <span id="x-new" class="badge" hidden></span>
+      <span id="x-mode" class="x-pill live">Live</span>
+      <button id="x-back" class="ghost" type="button" hidden>Back to live</button>
+    </div>
+    <div id="x-tiles" class="x-tiles"></div>
+    <div class="x-body">
+      <div class="card x-graph-card">
+        <svg id="x-graph" class="x-graph" viewBox="0 0 860 360" role="img" aria-label="Who talks to whom"></svg>
+      </div>
+      <aside id="x-context" class="card x-context" aria-label="Selection">
+        <p class="hint">Click an agent, a link between two, a thread or a kind for details.</p>
+      </aside>
+    </div>
+    <div class="card x-timeline-card">
+      <div class="x-timeline-head">
+        <h3>Timeline</h3>
+        <div class="x-windows" role="group" aria-label="Lanes">
+          <button type="button" class="x-lane" data-lanes="threads" aria-pressed="true">Threads</button>
+          <button type="button" class="x-lane" data-lanes="agents" aria-pressed="false">Agents</button>
+        </div>
+        <span class="hint">Drag across it to look at a past range.</span>
+      </div>
+      <svg id="x-timeline" class="x-timeline" role="img" aria-label="Timeline of messages"></svg>
+      <div id="x-tip" class="x-tip" role="tooltip" hidden></div>
+    </div>
+  </section>
+
+  <section id="manage" class="manage" aria-label="Manage" hidden>
+    <div class="manage-head">
+      <h2>Manage</h2>
+      <span class="hint">Hub-wide. Nothing changes until you confirm a preview; archives keep every removed row on disk.</span>
+      <span class="spacer"></span>
+      <button id="manage-refresh" class="ghost" type="button">Refresh</button>
+    </div>
+    <div id="m-confirm" class="m-confirm" role="dialog" aria-label="Confirm" hidden></div>
+    <section class="card">
+      <h3>Overview</h3>
+      <div id="m-overview"></div>
+      <div id="m-orphans"></div>
+      <h4>Archives</h4>
+      <div id="m-archives" class="table-wrap"></div>
+    </section>
+    <section class="card">
+      <h3>Groups</h3>
+      <div id="m-groups" class="table-wrap"></div>
+      <div id="m-group-stats"></div>
+    </section>
+    <section class="card" id="m-agents-card">
+      <h3>Agents</h3>
+      <p class="hint">Every group's agents and humans. The selected group's update live; other groups refresh on Refresh.</p>
+      <div id="m-agents" class="table-wrap"></div>
+    </section>
+    <section class="card">
+      <h3>Threads</h3>
+      <form id="m-thread-filter" class="m-row">
+        <label>Group <select id="m-thread-group" aria-label="Threads of group"></select></label>
+        <label>Status
+          <select id="m-thread-status" aria-label="Thread status filter">
+            <option value="">any</option><option value="open">open</option><option value="closed" selected>closed</option>
+          </select>
+        </label>
+        <label>Idle at least <input id="m-thread-idle" type="number" min="0" step="1" value="0" size="4" aria-label="Idle days"> days</label>
+        <button type="submit" class="ghost">List</button>
+      </form>
+      <div id="m-threads" class="table-wrap"></div>
+      <div class="m-row">
+        <label><input id="m-include-open" type="checkbox"> Include open threads</label>
+        <span class="spacer"></span>
+        <button id="m-close-btn" type="button">Close selected</button>
+        <button id="m-archive-btn" type="button">Archive selected…</button>
+        <button id="m-delete-btn" class="danger" type="button">Delete selected…</button>
+      </div>
+    </section>
+  </section>
+
+  <aside class="agents-pane" aria-label="Participants">
+    <h3>Participants</h3>
+    <p id="people-hint" class="agent-sub"></p>
+    <ul id="people-list" class="agent-list"></ul>
+    <button id="manage-agents-link" class="link" type="button">Manage agents</button>
+  </aside>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

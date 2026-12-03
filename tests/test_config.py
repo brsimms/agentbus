@@ -1,0 +1,123 @@
+from pathlib import Path
+
+import pytest
+
+from agentbus.hub.config import ConfigError, HubConfig
+
+
+def test_admin_token_required():
+    with pytest.raises(ConfigError, match="ADMIN_TOKEN"):
+        HubConfig.from_env({})
+
+
+def test_defaults():
+    c = HubConfig.from_env({"ADMIN_TOKEN": "x"})
+    assert c.db_path == Path.home() / ".agentbus" / "hub.sqlite"
+    assert c.blob_dir == Path.home() / ".agentbus" / "blobs"
+    assert (c.host, c.port) == ("127.0.0.1", 8765)
+    assert c.liveness_grace_s == 60
+    assert c.session_expiry_s == 604800
+    assert c.read_hard_cap_s == 540
+    assert c.read_poll_fallback_s == 5
+    assert c.delivery_lease_s == 60
+    assert c.idempotency_ttl_s == 86400
+    assert c.allow_group_autocreate is True
+    assert c.max_body_chars == 20000
+    assert c.max_blob_bytes == 20971520
+
+
+def test_overrides():
+    c = HubConfig.from_env(
+        {
+            "ADMIN_TOKEN": "x",
+            "BUS_DB_PATH": "~/elsewhere/db.sqlite",
+            "BUS_PORT": "9000",
+            "READ_POLL_FALLBACK_S": "0.5",
+            "ALLOW_GROUP_AUTOCREATE": "false",
+        }
+    )
+    assert c.db_path == Path.home() / "elsewhere" / "db.sqlite"
+    assert c.port == 9000
+    assert c.read_poll_fallback_s == 0.5
+    assert c.allow_group_autocreate is False
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("BUS_PORT", "abc"),
+        ("BUS_PORT", "0"),
+        ("BUS_PORT", "65536"),
+        ("DELIVERY_LEASE_S", "-1"),
+        ("READ_POLL_FALLBACK_S", "nan"),
+        ("READ_POLL_FALLBACK_S", "inf"),
+        ("READ_POLL_FALLBACK_S", "-inf"),
+        ("ALLOW_GROUP_AUTOCREATE", "maybe"),
+    ],
+)
+def test_invalid_values_rejected(key, value):
+    with pytest.raises(ConfigError, match=key):
+        HubConfig.from_env({"ADMIN_TOKEN": "x", key: value})
+
+
+def test_port_upper_bound_accepted():
+    assert HubConfig.from_env({"ADMIN_TOKEN": "x", "BUS_PORT": "65535"}).port == 65535
+
+
+def test_admin_token_from_file(tmp_path):
+    f = tmp_path / "token"
+    f.write_text("from-file\n")
+    assert HubConfig.from_env({"ADMIN_TOKEN_FILE": str(f)}).admin_token == "from-file"
+    # the variable wins over the file
+    env = {"ADMIN_TOKEN": "from-env", "ADMIN_TOKEN_FILE": str(f)}
+    assert HubConfig.from_env(env).admin_token == "from-env"
+    with pytest.raises(ConfigError, match="cannot read"):
+        HubConfig.from_env({"ADMIN_TOKEN_FILE": str(tmp_path / "missing")})
+    (tmp_path / "empty").write_text("\n")
+    with pytest.raises(ConfigError, match="required"):
+        HubConfig.from_env({"ADMIN_TOKEN_FILE": str(tmp_path / "empty")})
+
+
+def test_shim_push_settings():
+    from agentbus.shim.config import ConfigError as ShimConfigError
+    from agentbus.shim.config import ShimConfig
+
+    base = {"BUS_SECRET": "s" * 40}
+    c = ShimConfig.from_env(base)
+    assert (c.push, c.push_interval_s, c.codex_bin) == ("off", 60, "codex")
+    assert c.push_quiet_s == 60
+    assert ShimConfig.from_env(base | {"BUS_PUSH_QUIET_S": "5"}).push_quiet_s == 5
+    c = ShimConfig.from_env(base | {"BUS_PUSH": "Claude", "BUS_PUSH_INTERVAL_S": "90"})
+    assert (c.push, c.push_interval_s) == ("claude", 90)
+    assert (
+        ShimConfig.from_env(base | {"BUS_PUSH": "codex", "BUS_CODEX_BIN": "/x/codex"}).codex_bin
+        == "/x/codex"
+    )
+    with pytest.raises(ShimConfigError, match="BUS_PUSH"):
+        ShimConfig.from_env(base | {"BUS_PUSH": "sms"})
+    with pytest.raises(ShimConfigError, match="BUS_PUSH_INTERVAL_S"):
+        ShimConfig.from_env(base | {"BUS_PUSH_INTERVAL_S": "0"})
+
+
+def test_shim_file_roots(tmp_path, monkeypatch):
+    import os
+
+    from agentbus.shim.config import ConfigError as ShimConfigError
+    from agentbus.shim.config import ShimConfig
+
+    base = {"BUS_SECRET": "s" * 40}
+    monkeypatch.chdir(tmp_path)
+    assert ShimConfig.from_env(base).file_roots == (tmp_path.resolve(),)
+    a, b = tmp_path / "a", tmp_path / "b"
+    roots = ShimConfig.from_env(base | {"BUS_FILE_ROOTS": f"{a}{os.pathsep}{b}"}).file_roots
+    assert roots == (a.resolve(), b.resolve())
+    assert ShimConfig.from_env(base | {"BUS_FILE_ROOTS": "/"}).file_roots == (Path("/"),)
+    for empty in ("", " ", os.pathsep):
+        with pytest.raises(ShimConfigError, match="BUS_FILE_ROOTS is set but empty"):
+            ShimConfig.from_env(base | {"BUS_FILE_ROOTS": empty})
+
+
+def test_archive_dir_setting(tmp_path):
+    assert HubConfig.from_env({"ADMIN_TOKEN": "x"}).archive_dir.name == "archive"
+    c = HubConfig.from_env({"ADMIN_TOKEN": "x", "BUS_ARCHIVE_DIR": str(tmp_path / "arch")})
+    assert c.archive_dir == tmp_path / "arch"
