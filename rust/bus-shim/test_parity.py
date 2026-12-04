@@ -54,7 +54,7 @@ async def test_delivery(rust_shim, tmp_path, compact):
 
 
 def test_wait_cancels_and_preserves_inbox(rust_shim, tmp_path):
-    with running_hub(tmp_path) as hub:
+    with running_hub(tmp_path, READ_POLL_FALLBACK_S="0.2") as hub:
         reader = process.RawShim(process.shim_env(hub.url))
         peer = process.RawShim(process.shim_env(hub.url, secret="alternate-test-secret-" * 2))
         try:

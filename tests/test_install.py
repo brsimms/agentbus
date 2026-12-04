@@ -57,6 +57,7 @@ class FakeClaude:
 def home(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("PATH", f"{tmp_path / '.local/bin'}:/usr/bin:/bin")
     monkeypatch.delenv("BUS_URL", raising=False)
     monkeypatch.setattr(cli, "_interactive", lambda: False)
@@ -822,8 +823,9 @@ def test_desktop_config_path_per_platform(home, monkeypatch):
         home / "Library/Application Support/Claude/claude_desktop_config.json"
     )
     monkeypatch.setattr(install.sys, "platform", "linux")
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     assert install.desktop_config_path() == home / ".config/Claude/claude_desktop_config.json"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
+    assert install.desktop_config_path() == home / "xdg/Claude/claude_desktop_config.json"
 
 
 def test_desktop_refuses_windows(home, roots, monkeypatch):

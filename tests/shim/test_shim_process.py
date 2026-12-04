@@ -207,7 +207,11 @@ async def test_end_to_end_with_mcp_client(tmp_path: Path, compact: bool):
 def test_cancelled_compact_read_does_not_consume_the_next_message(tmp_path: Path):
     """A client cancel over real stdin clears the hub wait and keeps the shim usable."""
     admin = {"Authorization": "Bearer t"}
-    with running_hub(tmp_path) as hub, httpx.Client(base_url=hub.url) as http:
+    # The hub detects a disconnected read on a fallback poll.
+    with (
+        running_hub(tmp_path, READ_POLL_FALLBACK_S="0.2") as hub,
+        httpx.Client(base_url=hub.url) as http,
+    ):
         shim = RawShim(shim_env(hub.url))
         try:
             shim.initialize()
@@ -279,18 +283,17 @@ def test_hub_restart_under_a_waiting_shim(tmp_path: Path):
 
     port = free_port()
     env = shim_env(f"http://127.0.0.1:{port}", BUS_HEARTBEAT_S="0.5")
-    with running_hub(tmp_path, port=port):
+    with running_hub(tmp_path, port=port) as hub:
         shim = RawShim(env)
         shim.initialize()
         shim.call("join", name="developer")
         read_args = {"name": "read", "arguments": {"wait": True, "timeout_s": 30}}
         rid = shim.start_request("tools/call", read_args)
         time.sleep(0.5)  # the read is now waiting on the hub
-        t_stop = time.monotonic()
-    # the hub is gone (the context stopped it): the waiting read fails promptly...
-    resp, _ = _await_response(shim, rid, timeout=15)
-    assert resp["result"]["isError"] and "hub_restarting" in _tool_text(resp)
-    assert time.monotonic() - t_stop < 2.5  # answered before the 3 s graceful cancel
+        hub.proc.terminate()
+        # Time the response before teardown waits for other hub requests to exit.
+        resp, _ = _await_response(shim, rid, timeout=2.5)
+        assert resp["result"]["isError"] and "hub_restarting" in _tool_text(resp)
     # the woken read leased nothing
     assert db(tmp_path).execute("SELECT count(*) FROM deliveries").fetchone()[0] == 0
     # ...and a send during the outage exhausts its retries and fails cleanly
