@@ -107,15 +107,19 @@ async def test_tool_descriptions_carry_the_required_guidance(app, hub: Hub):
     read_doc = tools["read"]["description"]
     assert "call again" in read_doc and "ignore it" in read_doc
     assert "wait=true" in read_doc and "only after sending" in read_doc
+    assert "compact=true" in read_doc and "timestamps" in read_doc
+    assert tools["read"]["inputSchema"]["properties"]["compact"]["default"] is False
 
 
 # send and read
 
 
-async def test_send_read_strips_seq(app, hub: Hub):
+@pytest.mark.parametrize("params", [{}, {"compact": False}])
+async def test_send_read_strips_seq(app, hub: Hub, params):
     async with shims(hub, app, DEV, REV) as (dev, rev):
         await pair(dev, rev)
-        got = await rev.call("read")
+        got = await rev.call("read", **params)
+        assert "thread" not in got
         msg = got["messages"][0]
         assert set(msg) == {
             "id", "thread", "group", "from", "to", "kind", "body", "refs", "created_at",
@@ -129,6 +133,63 @@ async def test_read_summary_line(app, hub: Hub):
         await dev.call("send", body="second", thread=t)
         result = await rev.result(rev.start_call("read", limit=1))
         assert result["content"][0]["text"] == f"1 unread (thread {t}, more remain)"
+
+
+async def test_compact_read_uses_one_thread_and_keeps_useful_fields(app, hub: Hub):
+    async with shims(hub, app, DEV, REV) as (dev, rev):
+        thread = await pair(dev, rev)
+        first_id = (await rev.call("history", thread=thread))["messages"][0]["id"]
+        blob = (await dev.call("put_blob", content="details"))["blob_id"]
+        sent = await dev.call(
+            "send", body="Café\nExact text", thread=thread, kind="review", refs=[blob]
+        )
+        raw = await rev.result(rev.start_call("read", compact=True))
+        data = raw["structuredContent"]
+        assert data == {
+            "thread": thread,
+            "messages": [
+                {"id": first_id, "from": "developer", "to": "reviewer1", "body": "please review"},
+                {"id": sent["message_id"], "from": "developer", "body": "Café\nExact text",
+                 "kind": "review", "refs": [blob]},
+            ],
+            "has_more": False,
+            "timed_out": False,
+            "unread_elsewhere": 0,
+        }  # fmt: skip
+        assert raw["content"][0]["text"] == "2 unread"
+        assert json.loads(raw["content"][1]["text"]) == data
+        assert "Café" in raw["content"][1]["text"]
+        await eventually(lambda: deliveries(hub)[0]["acked_at"] is not None)
+        assert (await rev.call("read", compact=True)) == {
+            "messages": [], "has_more": False, "timed_out": False, "unread_elsewhere": 0,
+        }  # fmt: skip
+
+        full = await rev.call("history", thread=thread)
+        assert full["messages"][1]["id"] == sent["message_id"]
+        assert full["messages"][1]["created_at"] and full["messages"][1]["group"] == "default"
+
+
+async def test_compact_read_preserves_routing_for_multiple_threads(app, hub: Hub):
+    async with shims(hub, app, DEV, REV) as (dev, rev):
+        first = await pair(dev, rev)
+        other = await dev.call("send", to="reviewer1", body="new topic")
+        third = await dev.call("send", to="reviewer1", body="third thread")
+        raw = await rev.result(rev.start_call("read", compact=True, limit=2))
+        data = raw["structuredContent"]
+        assert "thread" not in data
+        assert [m["thread"] for m in data["messages"]] == [first, other["thread"]]
+        assert [m["body"] for m in data["messages"]] == ["please review", "new topic"]
+        assert data["has_more"] is True
+        assert raw["content"][0]["text"] == "2 unread, more remain"
+
+        filtered = await rev.result(rev.start_call("read", compact=True, thread=first))
+        assert "thread" not in filtered["structuredContent"]
+        assert filtered["structuredContent"]["unread_elsewhere"] == 1
+        assert filtered["content"][0]["text"] == "no unread messages; 1 unread in other threads"
+        tail = await rev.call("read", compact=True)
+        assert tail["thread"] == third["thread"]
+        assert "thread" not in tail["messages"][0]
+        assert tail["has_more"] is False
 
 
 async def test_send_retries_with_same_key_then_succeeds(app, hub: Hub):
@@ -175,11 +236,12 @@ async def test_send_gives_up_when_hub_unreachable(app, hub: Hub):
 # ack after flush
 
 
-async def test_ack_only_after_frame_is_flushed(app, hub: Hub):
+@pytest.mark.parametrize("compact", [False, True])
+async def test_ack_only_after_frame_is_flushed(app, hub: Hub, compact):
     async with shims(hub, app, DEV, REV) as (dev, rev):
         await pair(dev, rev)
         rev.stdout.flush_gate.clear()  # block flush
-        rid = rev.start_call("read")
+        rid = rev.start_call("read", compact=compact)
         await rev.response(rid, flushed=False)  # frame written...
         await asyncio.sleep(0.2)
         [d] = deliveries(hub)
@@ -600,14 +662,18 @@ async def test_push_state_is_per_session(app, hub: Hub):
         assert dev.shim.notifier._senders == []
 
 
-async def test_read_reports_the_wait_it_actually_used(app, hub: Hub):
+@pytest.mark.parametrize("compact", [False, True])
+async def test_read_reports_the_wait_it_actually_used(app, hub: Hub, compact):
     """A short wait must be visibly a clamp, not the agent's choice."""
     async with shims(hub, app, DEV, {**REV, "client_timeout_s": 16}) as (dev, rev):
         await dev.call("join", name="developer")
         await rev.call("join", name="reviewer1")
-        r = await rev.result(rev.start_call("read", wait=True, timeout_s=300), timeout=10)
+        r = await rev.result(
+            rev.start_call("read", wait=True, timeout_s=300, compact=compact), timeout=10
+        )
         data = r["structuredContent"]
         assert data["timed_out"] and data["wait_s"] == 1
+        assert data["messages"] == [] and "thread" not in data
         assert data["clamped_by"] == "client tool timeout (BUS_CLIENT_TIMEOUT_S=16)"
         assert r["content"][0]["text"] == (
             "no messages (waited 1s; asked for 300s, capped by the client tool timeout "

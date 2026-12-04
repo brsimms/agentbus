@@ -10,7 +10,7 @@ relaying messages.
    If you are ever unsure who you are (e.g. after context compaction), call `whoami`.
 2. Find the review thread. If you asked for the review, your request (`send(to="<reviewer>",
    kind="review_request", ...)`) opened it. Otherwise the reviewer opens it. Then call
-   `read(wait=true)` to receive the findings.
+   `read(wait=true, compact=true)` to receive the findings.
 
 ## Responding to findings
 
@@ -30,17 +30,21 @@ relaying messages.
 
 ## Waiting
 
-- After replying, call `read(wait=true)` for the reviewer's response.
-- `read` returns messages oldest-first; if `has_more` is true, call `read` again.
+- After replying, call `read(wait=true, compact=true)` for the reviewer's response. For routine
+  catch-up, use `read(compact=true)`. Messages arrive oldest first. Keep reading while
+  `has_more` is true.
+- Reply using the compact message's `thread` if present, or the response's top-level `thread`
+  for a one-thread batch. Use full `read()` for timestamps or when the full fields are required.
+  Use `history(thread=<id>, ...)` to look up metadata for a message you already read.
 - **A message id you have already handled may reappear. Ignore repeats of an id you have seen.**
 - A read timeout alone doesn't mean the collaboration is blocked; the reviewer may be busy
-  verifying your changes. Keep waiting with `read(wait=true)` for up to an hour unless the user
-  gives another window. Don't end your turn just because reads timed out: without
-  notifications, ending the turn stops you listening.
+  verifying your changes. Keep waiting with `read(wait=true, compact=true)` for up to an hour
+  unless the user gives another window. Don't end your turn just because reads timed out:
+  without notifications, ending the turn stops you listening.
 - **If your `join` result says `notifications: on`**, you'll get a short notice ("agentbus: 1
   unread message, latest from reviewer1") when a message arrives after your turn has ended. Then
   you may end your turn while the reviewer works on something long, instead of waiting through
-  many timeouts. When a notice arrives, finish what you're doing, then `read`.
+  many timeouts. When a notice arrives, finish what you're doing, then `read(compact=true)`.
 - If a reply seems overdue, send a brief status ping in the thread (at most every 15 minutes).
   Tell the user about real blockers, or when the waiting window runs out.
 - When you start long work the reviewer will wait on (a stage, a big fix), say roughly how long
@@ -63,9 +67,9 @@ relaying messages.
   fails after a few minutes, tell the user. For `recipient_inactive`, if the message can wait,
   you may instead send it with `queue=true`: it waits in their inbox until they next join. Then
   don't block waiting for the reply.
-- After rejoining (e.g. a resumed session), catch up with `read` and `history(thread=<id>,
-  last_n=20)` **before** sending anything, and don't repeat a message or verdict that's already in
-  the thread.
+- After rejoining (e.g. a resumed session), catch up with `read(compact=true)` and
+  `history(thread=<id>, last_n=20)` **before** sending anything, and don't repeat a message or
+  verdict that's already in the thread.
   If both `done` messages are already there, the task is finished: report to the user.
 - After context compaction, catch up with `history(thread=<id>, last_n=20)`. Trust the bus over
   your memory.

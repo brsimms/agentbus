@@ -27,8 +27,12 @@ for results, and integrate. The user is not relaying messages.
 
 ## Waiting and integrating
 
-- Wait on your **whole inbox**: `read(wait=true)` with no `thread` filter. If you ever do filter,
-  check `unread_elsewhere` in the result.
+- Wait on your **whole inbox** with `read(wait=true, compact=true)` and omit the `thread` filter.
+  If you do filter, check `unread_elsewhere`. For routine catch-up, use `read(compact=true)` and
+  keep reading while `has_more` is true.
+- For a batch with multiple workers' threads, reply using each compact message's `thread`. A
+  single-thread batch carries it once at the top level. Use full `read()` when you need timestamps
+  or full message fields, and `history(thread=<id>, ...)` for metadata on messages already read.
 - Answer worker questions in their thread promptly; a blocked worker is idle.
 - When a worker reports a result, **verify it before accepting**. Every time:
   1. Read the actual change (`git show <commit>` or the diff), not just the summary.
@@ -44,7 +48,7 @@ for results, and integrate. The user is not relaying messages.
   user it may need a nudge.
 - If your own `join` result says `notifications: on`, you may end your turn while workers are
   busy; a short notice tells you when results arrive. Without notifications, keep waiting with
-  `read(wait=true)`.
+  `read(wait=true, compact=true)`.
 - A read timeout doesn't mean a worker is stuck; work takes time. If a task seems overdue, ping
   in its thread (at most every 15 minutes). If a worker's session ended (`list_agents` shows it
   inactive), tell the user. A reply that can wait can still go into its thread with `queue=true`:

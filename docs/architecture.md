@@ -353,6 +353,18 @@ complete for backups.
 - **Results are for agents:** a one-line summary, then structured data. Agents see message ids, never
   `seq`. Error text carries the hub's stable error code.
 
+### Read responses
+
+`read` returns the full message fields by default. The shim applies `compact=true` to the MCP
+response to save repeated metadata during routine reads. It keeps the full body, stable id, sender,
+and any set recipient or kind and nonempty refs. A nonempty single-thread batch reports `thread`
+once at the top level. Mixed-thread batches report it per message. Empty batches omit it.
+
+Both shapes use the same hub inbox request and delivery. They report the same `has_more`,
+`unread_elsewhere`, and wait status and timing (`timed_out`, `wait_s`, `clamped_by`). The shim
+acknowledges the delivery only after flushing the result. Use full reads for complete metadata and
+`history` to retrieve it for consumed messages.
+
 ### Waits
 
 A wait is `min(requested, hub cap, BUS_CLIENT_TIMEOUT_S − 15 s)`. Codex doesn't cancel a timed-out

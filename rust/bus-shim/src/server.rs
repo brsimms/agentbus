@@ -131,6 +131,32 @@ fn messages(res: &Value) -> Vec<Value> {
         .collect()
 }
 
+fn compact_messages(rows: &[Value]) -> (Vec<Value>, Option<&str>) {
+    let batch_thread = rows
+        .first()
+        .and_then(|m| m["thread"].as_str())
+        .filter(|thread| rows.iter().all(|m| m["thread"].as_str() == Some(*thread)));
+    let messages = rows
+        .iter()
+        .map(|row| {
+            let mut message = fields(row, &["id", "from", "body"]);
+            for key in ["to", "kind"] {
+                if !row[key].is_null() {
+                    message[key] = row[key].clone();
+                }
+            }
+            if !array(&row["refs"]).is_empty() {
+                message["refs"] = row["refs"].clone();
+            }
+            if batch_thread.is_none() {
+                message["thread"] = row["thread"].clone();
+            }
+            message
+        })
+        .collect();
+    (messages, batch_thread)
+}
+
 fn repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
@@ -476,9 +502,17 @@ impl Shim {
                 },
             );
         }
-        let msgs = messages(&res);
+        let compact = b(&args["compact"]);
+        let (msgs, batch_thread) = if compact {
+            compact_messages(array(&res["messages"]))
+        } else {
+            (messages(&res), None)
+        };
         let unread_elsewhere = n(&res["unread_elsewhere"]);
         let mut data = json!({"messages": msgs, "has_more": res["has_more"], "timed_out": res["timed_out"], "unread_elsewhere": unread_elsewhere});
+        if let Some(thread) = batch_thread {
+            data["thread"] = json!(thread);
+        }
         if wait {
             data["wait_s"] = json!(timeout.round_ties_even() as u64);
             if timeout < requested as f64 {
@@ -502,19 +536,23 @@ impl Shim {
         } else if msgs.is_empty() {
             "no unread messages".into()
         } else {
-            let threads = msgs
-                .iter()
-                .map(|m| s(&m["thread"]))
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>()
-                .join(", ");
             let more = if b(&res["has_more"]) {
                 ", more remain"
             } else {
                 ""
             };
-            format!("{} unread (thread {threads}{more})", msgs.len())
+            if compact {
+                format!("{} unread{more}", msgs.len())
+            } else {
+                let threads = msgs
+                    .iter()
+                    .map(|m| s(&m["thread"]))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{} unread (thread {threads}{more})", msgs.len())
+            }
         };
         if unread_elsewhere > 0 {
             summary.push_str(&format!("; {unread_elsewhere} unread in other threads"));
@@ -1018,5 +1056,44 @@ impl ServerHandler for BusServer {
             }
         }
         Ok(result.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_messages_keep_the_fields_needed_for_replies() {
+        let first = json!({
+            "id": "m_first", "from": "dev", "body": "Ready 🎉", "thread": "t_first",
+            "group": "coverage", "created_at": "2026-12-05", "seq": 4,
+            "to": "reviewer", "kind": "review", "refs": ["b_first"],
+        });
+        let second = json!({
+            "id": "m_second", "from": "reviewer", "body": "Seen", "thread": "t_first",
+            "group": "coverage", "created_at": "2026-12-05", "seq": 5,
+            "to": null, "refs": [],
+        });
+        let expected = vec![
+            json!({"id": "m_first", "from": "dev", "body": "Ready 🎉",
+                   "to": "reviewer", "kind": "review", "refs": ["b_first"]}),
+            json!({"id": "m_second", "from": "reviewer", "body": "Seen"}),
+        ];
+        let batch = [first.clone(), second.clone()];
+        let (messages, thread) = compact_messages(&batch);
+        assert_eq!(thread, Some("t_first"));
+        assert_eq!(messages, expected);
+
+        let mut other = second;
+        other["thread"] = json!("t_second");
+        let batch = [first, other];
+        let (messages, thread) = compact_messages(&batch);
+        assert_eq!(thread, None);
+        let mut expected = expected;
+        expected[0]["thread"] = json!("t_first");
+        expected[1]["thread"] = json!("t_second");
+        assert_eq!(messages, expected);
+        assert_eq!(compact_messages(&[]), (vec![], None));
     }
 }

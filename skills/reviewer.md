@@ -41,19 +41,22 @@ You talk to the other agent only through the `bus` MCP tools. The user is not re
 
 ## Waiting
 
-- After sending something that needs a reply, call `read(wait=true)`. Do **not** wait if there is
-  other useful work you can do first.
-- `read` returns messages oldest-first; if `has_more` is true, call `read` again.
+- After sending something that needs a reply, call `read(wait=true, compact=true)` after any useful
+  work you can do first. Catch up with `read(compact=true)`. Messages arrive oldest first.
+  Keep reading while `has_more` is true.
+- Route replies using the compact message's `thread` if present, or the response's top-level
+  `thread` for a one-thread batch. Use full `read()` for timestamps or when the full fields are
+  required. For a message you already read, look up the metadata with `history(thread=<id>, ...)`.
 - **A message id you have already handled may reappear. Ignore repeats of an id you have seen.**
 - A read timeout alone does not mean the collaboration is blocked. When the developer is
   implementing a stage or fixes, stay available for up to three hours unless the user specifies
   another window. How depends on notifications (your `join` result says
   `notifications: on (...)` if you have them):
   - **With notifications:** you may end your turn while you wait. A short notice ("agentbus: 1
-    unread message, latest from dev") wakes you when a message arrives; then `read`.
-  - **Without notifications:** poll the whole inbox with `read(wait=true)` (the default 300 s;
-    a message ends the wait at once). Do not end the turn merely because reads timed out: that
-    stops you listening.
+    unread message, latest from dev") wakes you when a message arrives. Then `read(compact=true)`.
+  - **Without notifications:** poll the whole inbox with `read(wait=true, compact=true)`.
+    The default wait is 300 seconds and ends when a message arrives. Do not end your turn
+    merely because reads timed out: that stops you listening.
 - If a reply seems overdue, send a brief status ping in the existing thread (no more often than
   every 15 minutes). Continue waiting while implementation is progressing. Tell the user about
   actual blockers or when the waiting window expires; do not ask them to relay routine messages.
@@ -85,11 +88,11 @@ You talk to the other agent only through the `bus` MCP tools. The user is not re
 - If `send` fails with `unknown_recipient` or `recipient_inactive`, the other agent hasn't joined
   yet or its session isn't running. Check `list_agents`, wait a minute, and retry; if it still
   fails after a few minutes, tell the user.
-- After rejoining (e.g. a resumed session), catch up with `read` and `history(thread=<id>,
-  last_n=20)` **before** sending anything, and don't repeat a message or verdict that's already in
-  the thread. Use `whoami` to confirm the identity after joining. Before continuing verification,
-  confirm the repository directory and recorded target commit (or an explicitly requested newer
-  fix commit). If you cannot establish which code you're inspecting, tell the user instead of
-  re-approving it.
+- After rejoining (e.g. a resumed session), catch up with `read(compact=true)` and
+  `history(thread=<id>, last_n=20)` **before** sending anything, and don't repeat a message or
+  verdict that's already in the thread. Use `whoami` to confirm the identity after joining.
+  Before continuing verification, confirm the repository directory and recorded target commit
+  (or an explicitly requested newer fix commit). If you cannot establish which code you're
+  inspecting, tell the user instead of re-approving it.
 - After context compaction, catch up with `history(thread=<id>, last_n=20)`. Trust the bus over
   your memory.

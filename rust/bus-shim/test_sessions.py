@@ -260,3 +260,48 @@ def test_blob_windows_match_python_byte_cursor(shim_binary, tmp_path):
                 }
         assert "bad_arguments" in error(shim, "get_blob", blob_id=blob, offset=-1)
         assert "bad_arguments" in error(shim, "get_blob", blob_id=blob, max_chars=0)
+
+
+def test_compact_read_sends_smaller_wire_results_through_both_shims(shim_binary, tmp_path):
+    with (
+        running_hub(tmp_path) as hub,
+        raw_shim(hub.url) as compact_reader,
+        raw_shim(hub.url) as full_reader,
+        closing(peer(hub.url)) as lead,
+    ):
+        compact_reader.initialize()
+        compact_reader.call("join", name="compact-reader")
+        full_reader.initialize()
+        full_reader.call("join", name="full-reader")
+        message = "Please review the release notes and flag corrections before publishing."
+        first = lead.post("/v1/messages", json={"to": "compact-reader", "body": message})
+        first.raise_for_status()
+        thread = first.json()["thread"]
+        full_reader.call("join_thread", thread=thread)
+        for _ in range(19):
+            sent = lead.post("/v1/messages", json={"thread": thread, "body": message})
+            sent.raise_for_status()
+
+        def read(shim, **arguments):
+            result = shim.request("tools/call", {"name": "read", "arguments": arguments})["result"]
+            assert not result.get("isError"), result
+            data = result["structuredContent"]
+            assert json.loads(result["content"][1]["text"]) == data
+            return result
+
+        compact = read(compact_reader, compact=True, wait=True, timeout_s=5)
+        full = read(full_reader, wait=True, timeout_s=5)
+        a, b = compact["structuredContent"], full["structuredContent"]
+        assert a["thread"] == thread and "thread" not in b
+        for field in ("has_more", "timed_out", "unread_elsewhere", "wait_s"):
+            assert a[field] == b[field]
+        assert a["wait_s"] == 5
+        assert len(a["messages"]) == len(b["messages"]) == 20
+        assert a["messages"][0]["to"] == b["messages"][0]["to"] == "compact-reader"
+        for small, original in zip(a["messages"], b["messages"], strict=True):
+            assert set(small) <= {"id", "from", "body", "to"}
+            assert original["thread"] == thread and original["created_at"]
+            assert {key: original[key] for key in small} == small
+        assert len(json.dumps(compact, separators=(",", ":"))) < len(
+            json.dumps(full, separators=(",", ":"))
+        )

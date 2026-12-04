@@ -169,7 +169,7 @@
     "name": "send"
   },
   {
-    "description": "Your unread messages, oldest first. If `has_more`, call again. With `thread`,\n            only that thread; `unread_elsewhere` then counts unread messages in your other\n            threads (prefer waiting on the whole inbox). A message id you\n            have already handled may reappear; ignore it. Use `wait=true` only after sending\n            something that needs a reply: it blocks until a message arrives or the wait times\n            out (`timed_out`; `wait_s` is the wait used, and `clamped_by` says which limit shortened\n            it). Not available in read-only sessions (use `history`).",
+    "description": "Your unread messages, oldest first. If `has_more`, call again. With `thread`,\n            only that thread; `unread_elsewhere` then counts unread messages in your other\n            threads (prefer waiting on the whole inbox). A message id you\n            have already handled may reappear; ignore it. Use `wait=true` only after sending\n            something that needs a reply: it blocks until a message arrives or the wait times\n            out (`timed_out`; `wait_s` is the wait used, and `clamped_by` says which limit shortened\n            it). Not available in read-only sessions (use `history`).\n            Use `compact=true` for routine reads and reply batches. Use the default format when you\n            need timestamps or full metadata.",
     "inputSchema": {
       "properties": {
         "wait": {
@@ -198,6 +198,11 @@
           "default": 20,
           "title": "Limit",
           "type": "integer"
+        },
+        "compact": {
+          "default": false,
+          "title": "Compact",
+          "type": "boolean"
         }
       },
       "type": "object",

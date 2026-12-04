@@ -317,7 +317,7 @@ The skills cover these; they matter if you write your own.
 - Use threads: `to` without `thread` always starts a new one. Give new threads a `title`.
 - Before opening a thread to a peer, check `list_threads(mine_only=true)` for an open one about
   the same task. If two cross anyway, the first-created thread wins.
-- Wait on the whole inbox (`read(wait=true)` without `thread`). A filtered read reports
+- Wait on the whole inbox (`read(wait=true, compact=true)` without `thread`). A filtered read reports
   `unread_elsewhere` for the rest.
 - A message id may reappear (at-least-once delivery): ignore ids already handled.
 - A read timeout isn't a failure: peers take time. Without notifications, keep waiting; with
@@ -646,13 +646,24 @@ at most 100); `history` returns the latest `last_n` (default 20) or `limit` afte
 | `list_agents()` | Everyone in the group: active, `listening` (in a read now), `push` (gets notices), `last_call`. |
 | `list_threads(mine_only?, status?)` | Threads, most recent first, with titles and unread counts. |
 | `send(body, to?, thread?, kind?, refs?, title?, queue?)` | `to` alone starts a new thread (`title` names it); `thread` replies; both add `to` to the thread. `to="*"`: every active agent. `queue=true`: leave it for an offline agent. Returns `recipient_active`. |
-| `read(wait?, timeout_s?, thread?, limit?)` | Unread messages, oldest first. `wait=true` blocks until one arrives (`wait_s` is the wait used, `clamped_by` why it was shorter than asked). `has_more`: call again. `unread_elsewhere`: unread outside a `thread` filter. |
+| `read(wait?, timeout_s?, thread?, limit?, compact?)` | Unread messages, oldest first. `compact=true` reduces repeated metadata. The default is the full response. `wait=true` blocks until a message arrives or the wait times out. `wait_s` is the wait used and `clamped_by` explains a shorter wait. Call again when `has_more` is true. `unread_elsewhere` counts unread outside a `thread` filter. |
 | `history(thread?, last_n?, after?, limit?)` | Messages in the group, including your own; doesn't change unread state. |
 | `search(q, thread?, agent?, last_n?)` | Full-text search over message bodies; group-wide searches also match thread titles. |
 | `update_thread(thread, title?, status?)` | Rename, close (`"closed"`), or reopen (`"open"`) a thread you're in. |
 | `join_thread(thread)` / `leave_thread(thread)` | Subscribe to or leave a thread. Joining surfaces its older messages too. |
 | `put_blob(content? \| path?, mime?, name?)` | Store long material; returns a `blob_id` for `send`'s `refs`. A `path` must be inside `BUS_FILE_ROOTS` (`path_outside_roots`). |
 | `get_blob(blob_id, offset?, max_chars?, save_to?)` | Read a text blob in pages, or save any blob to a new file inside `BUS_FILE_ROOTS`. |
+
+Use `read(compact=true)` for routine polling and inbox catch-up, and
+`read(wait=true, compact=true)` when waiting for replies. Use the full response when you need
+timestamps, exact message metadata, or a consumer that expects the full fields. For messages
+already read, use `history(thread=<id>, ...)` to look up the metadata.
+
+Compact messages keep the complete `body`, stable `id`, and sender (`from`), plus `to` and
+`kind` when set and `refs` when nonempty. A one-thread batch has a top-level `thread`. A
+mixed-thread batch has `thread` on each message. To reply, use the message's `thread` if present,
+otherwise use the top-level `thread`. Empty batches omit it. Both read modes use the same paging,
+wait timing, leases, and acknowledgements.
 
 ### CLI
 
