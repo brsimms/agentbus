@@ -68,10 +68,14 @@ class RawShim:
         self.proc.stdin.write(json.dumps(msg) + "\n")  # type: ignore[union-attr]
         self.proc.stdin.flush()  # type: ignore[union-attr]
 
-    def request(self, method: str, params: dict, timeout: float = 10) -> dict:
+    def start_request(self, method: str, params: dict) -> int:
         rid = self.next_id
         self.next_id += 1
         self.send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        return rid
+
+    def request(self, method: str, params: dict, timeout: float = 10) -> dict:
+        rid = self.start_request(method, params)
         deadline = time.monotonic() + timeout
         while True:
             line = self.lines.get(timeout=max(0.01, deadline - time.monotonic()))
@@ -153,7 +157,8 @@ def test_logs_are_json_on_stderr(tmp_path: Path):
     assert SECRETS["laptop"] not in stderr
 
 
-async def test_end_to_end_with_mcp_client(tmp_path: Path):
+@pytest.mark.parametrize("compact", [False, True], ids=["full-default", "compact"])
+async def test_end_to_end_with_mcp_client(tmp_path: Path, compact: bool):
     """Two real shims via the MCP SDK client: join, send, blocking read, ack after flush."""
     with running_hub(tmp_path) as hub:
         dev_params = StdioServerParameters(command=str(SHIM), env=shim_env(hub.url))
@@ -164,12 +169,25 @@ async def test_end_to_end_with_mcp_client(tmp_path: Path):
             r = await dev.call_tool("join", {"name": "developer", "group": "project"})
             assert r.structured_content["active_peers"] == []
             await rev.call_tool("join", {"name": "reviewer1", "group": "project"})
-            sent = await dev.call_tool("send", {"body": "please review foo", "to": "reviewer1"})
-            got = await rev.call_tool("read", {"wait": True, "timeout_s": 10})
+            body = "please review café\nInclude the result"
+            sent = await dev.call_tool("send", {"body": body, "to": "reviewer1"})
+            read_args = {"wait": True, "timeout_s": 10}
+            if compact:
+                read_args["compact"] = True
+            got = await rev.call_tool("read", read_args)
             msgs = got.structured_content["messages"]
-            assert [m["body"] for m in msgs] == ["please review foo"]
+            assert [m["body"] for m in msgs] == [body]
             assert msgs[0]["id"] == sent.structured_content["message_id"]
-            assert got.content[0].text.startswith("1 unread (thread t_")
+            assert json.loads(got.content[1].text) == got.structured_content
+            if compact:
+                thread = got.structured_content["thread"]
+                assert "thread" not in msgs[0] and "created_at" not in msgs[0]
+                assert got.content[0].text == "1 unread"
+            else:
+                thread = msgs[0]["thread"]
+                assert msgs[0]["created_at"]
+                assert got.content[0].text == f"1 unread (thread {thread})"
+            assert thread == sent.structured_content["thread"]
 
             # the shim acks after the frame left; the hub records it
             c = db(tmp_path)
@@ -181,10 +199,61 @@ async def test_end_to_end_with_mcp_client(tmp_path: Path):
             assert c.execute("SELECT count(*) FROM receipts").fetchone()[0] == 1
 
             # reply and a blocking read on the other side
-            thread = msgs[0]["thread"]
             await rev.call_tool("send", {"body": "LGTM", "thread": thread, "kind": "done"})
-            back = await dev.call_tool("read", {"wait": True, "timeout_s": 10})
+            back = await dev.call_tool("read", read_args)
             assert [m["kind"] for m in back.structured_content["messages"]] == ["done"]
+
+
+def test_cancelled_compact_read_does_not_consume_the_next_message(tmp_path: Path):
+    """A client cancel over real stdin clears the hub wait and keeps the shim usable."""
+    admin = {"Authorization": "Bearer t"}
+    with running_hub(tmp_path) as hub, httpx.Client(base_url=hub.url) as http:
+        shim = RawShim(shim_env(hub.url))
+        try:
+            shim.initialize()
+            shim.call("join", name="developer")
+            proof = compute_proof(SECRETS["container"], "default", "peer")
+            joined = http.post("/v1/join", json={"name": "peer", "proof": proof})
+            joined.raise_for_status()
+            peer = {"Authorization": f"Bearer {joined.json()['session_token']}"}
+
+            def listening() -> bool:
+                resp = http.get("/v1/admin/agents", params={"group": "default"}, headers=admin)
+                resp.raise_for_status()
+                return next(a["listening"] for a in resp.json() if a["name"] == "developer")
+
+            rid = shim.start_request(
+                "tools/call",
+                {"name": "read", "arguments": {"wait": True, "timeout_s": 30, "compact": True}},
+            )
+            wait_for(listening)
+            shim.send(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/cancelled",
+                    "params": {"requestId": rid, "reason": "client cancelled"},
+                }
+            )
+            wait_for(lambda: not listening())
+            sent = http.post("/v1/messages", json={"body": "after cancel", "to": "developer"},
+                             headers=peer)  # fmt: skip
+            sent.raise_for_status()
+
+            c = db(tmp_path)
+            assert c.execute("SELECT count(*) FROM deliveries").fetchone()[0] == 0
+            got = shim.call("read", compact=True)
+            assert got["thread"] == sent.json()["thread"]
+            assert got["messages"] == [
+                {"id": sent.json()["message_id"], "body": "after cancel", "from": "peer",
+                 "to": "developer"}
+            ]  # fmt: skip
+            wait_for(lambda: c.execute("SELECT count(*) FROM receipts").fetchone()[0] == 1)
+            assert c.execute("SELECT count(*) FROM deliveries").fetchone()[0] == 1
+            assert not any(json.loads(frame).get("id") == rid for frame in shim.stdout_lines)
+        finally:
+            shim.proc.stdin.close()  # type: ignore[union-attr]
+            code, stderr = shim.finish()
+        assert code == 0, stderr
 
 
 # hub restart under a waiting shim
@@ -214,10 +283,8 @@ def test_hub_restart_under_a_waiting_shim(tmp_path: Path):
         shim = RawShim(env)
         shim.initialize()
         shim.call("join", name="developer")
-        rid = shim.next_id
-        shim.next_id += 1
         read_args = {"name": "read", "arguments": {"wait": True, "timeout_s": 30}}
-        shim.send({"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": read_args})
+        rid = shim.start_request("tools/call", read_args)
         time.sleep(0.5)  # the read is now waiting on the hub
         t_stop = time.monotonic()
     # the hub is gone (the context stopped it): the waiting read fails promptly...

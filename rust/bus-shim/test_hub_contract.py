@@ -246,3 +246,140 @@ def test_ack_retries_after_truncated_response(shim_binary):
         assert answer["messages"] == [{"id": "m_1", "thread": "t_1"}]
         assert [acks.get(timeout=5) for _ in range(2)] == ["Bearer stub-session-token"] * 2
     assert acks.empty()
+
+
+def test_compact_read_wire_preserves_mixed_thread_reply_context(shim_binary):
+    first = {
+        "id": "m_first",
+        "group": "default",
+        "thread": "t_first",
+        "from": "reviewer",
+        "to": "developer",
+        "kind": "review",
+        "body": 'Relecture 👩🏽‍💻\nUse "café" and 東京.\tCheck C:\\docs.',
+        "refs": ["b_diff", "b_receipt"],
+        "created_at": "2026-12-05T01:02:03.000Z",
+        "seq": 33,
+    }
+    second = {
+        "id": "m_second",
+        "group": "default",
+        "thread": "t_other",
+        "from": "helper",
+        "to": None,
+        "kind": None,
+        "body": "確認しました",
+        "refs": [],
+        "created_at": "2026-12-05T01:02:04.000Z",
+        "seq": 34,
+    }
+    flags = {"has_more": True, "timed_out": False, "unread_elsewhere": 0}
+
+    def route(method, path, _headers, _body):
+        assert (method, path) == ("GET", "/v1/inbox")
+        return 200, {"messages": [first, second], **flags}, None
+
+    with hub_server(route) as url, joined_shim(url) as shim:
+        implicit = result(shim, "read")
+        explicit = result(shim, "read", compact=False)
+        compact = result(shim, "read", compact=True)
+
+    assert implicit == explicit
+    assert implicit["structuredContent"] == {
+        "messages": [
+            {key: value for key, value in row.items() if key != "seq"} for row in (first, second)
+        ],
+        **flags,
+    }
+    assert implicit["content"][0]["text"] == "2 unread (thread t_first, t_other, more remain)"
+    expected = {
+        "messages": [
+            {key: first[key] for key in ("id", "from", "body", "to", "kind", "refs", "thread")},
+            {key: second[key] for key in ("id", "from", "body", "thread")},
+        ],
+        **flags,
+    }
+    assert compact["structuredContent"] == expected
+    assert compact["content"][0]["text"] == "2 unread, more remain"
+    assert compact["content"][1]["text"] == json.dumps(
+        expected, ensure_ascii=False, separators=(",", ":")
+    )
+
+
+@pytest.mark.parametrize("action", ["ack", "cancel"])
+def test_compact_delivery_waits_for_stdout_flush(shim_binary, monkeypatch, action):
+    from queue import Empty
+
+    # Stop draining stdout mid-frame. This batch fits the hub limits and exceeds pipe capacity.
+    body = "x" * 12_000
+    rows = [
+        {"id": f"m_{i}", "thread": "t_first", "from": "reviewer", "body": body} for i in range(100)
+    ]
+    first_byte = threading.Event()
+    release_stdout = threading.Event()
+    settlements = Queue()
+
+    def pump(shim):
+        for _ in range(2):
+            shim.lines.put(shim.proc.stdout.readline())  # initialize and join
+        prefix = shim.proc.stdout.read(1)
+        first_byte.set()
+        if release_stdout.wait(timeout=10) and prefix:
+            shim.lines.put(prefix + shim.proc.stdout.readline())
+        for line in shim.proc.stdout:
+            shim.lines.put(line)
+
+    monkeypatch.setattr(process.RawShim, "_pump", pump)
+
+    def route(method, path, headers, _body):
+        if (method, path) == ("GET", "/v1/inbox"):
+            return (
+                200,
+                {
+                    "messages": rows,
+                    "delivery_id": "compact-delivery",
+                    "has_more": False,
+                    "timed_out": False,
+                    "unread_elsewhere": 0,
+                },
+                None,
+            )
+        assert path.startswith("/v1/deliveries/compact-delivery/")
+        settlements.put((method, path.rsplit("/", 1)[-1], headers["Authorization"]))
+        return 200, {"ok": True}, None
+
+    with hub_server(route) as url, joined_shim(url) as shim:
+        try:
+            shim.send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": "pending",
+                    "method": "tools/call",
+                    "params": {"name": "read", "arguments": {"compact": True, "limit": 100}},
+                }
+            )
+            assert first_byte.wait(timeout=5), "shim did not start writing compact result"
+            if action == "cancel":
+                shim.send(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "notifications/cancelled",
+                        "params": {"requestId": "pending"},
+                    }
+                )
+                assert settlements.get(timeout=5) == ("POST", "cancel", "Bearer stub-session-token")
+            else:
+                with pytest.raises(Empty):
+                    settlements.get(timeout=0.15)
+        finally:
+            release_stdout.set()
+
+        if action == "ack":
+            reply, _ = process._await_response(shim, "pending", timeout=5)
+            data = reply["result"]["structuredContent"]
+            assert data["thread"] == "t_first"
+            assert data["messages"] == [
+                {"id": row["id"], "from": "reviewer", "body": body} for row in rows
+            ]
+            assert settlements.get(timeout=5) == ("POST", "ack", "Bearer stub-session-token")
+    assert settlements.empty()

@@ -48,8 +48,9 @@ def test_shutdown(rust_shim, tmp_path, how):
 
 
 @pytest.mark.asyncio
-async def test_delivery(rust_shim, tmp_path):
-    await process.test_end_to_end_with_mcp_client(tmp_path)
+@pytest.mark.parametrize("compact", [False, True])
+async def test_delivery(rust_shim, tmp_path, compact):
+    await process.test_end_to_end_with_mcp_client(tmp_path, compact=compact)
 
 
 def test_wait_cancels_and_preserves_inbox(rust_shim, tmp_path):

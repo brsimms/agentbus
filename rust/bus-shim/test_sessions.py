@@ -305,3 +305,77 @@ def test_compact_read_sends_smaller_wire_results_through_both_shims(shim_binary,
         assert len(json.dumps(compact, separators=(",", ":"))) < len(
             json.dumps(full, separators=(",", ":"))
         )
+
+
+@pytest.mark.parametrize(
+    ("client_timeout", "hub_cap", "reason"),
+    [
+        ("30", "1", "hub's read cap (1s)"),
+        ("16", "15", "client tool timeout (BUS_CLIENT_TIMEOUT_S=16)"),
+    ],
+)
+def test_compact_filtered_wait_keeps_other_threads_unread(
+    shim_binary, tmp_path, client_timeout, hub_cap, reason
+):
+    with (
+        running_hub(tmp_path, READ_HARD_CAP_S=hub_cap) as hub,
+        raw_shim(hub.url, BUS_CLIENT_TIMEOUT_S=client_timeout) as reader,
+        closing(peer(hub.url)) as lead,
+    ):
+        reader.initialize()
+        reader.call("join", name="developer")
+
+        def send(body):
+            sent = lead.post("/v1/messages", json={"to": "developer", "body": body})
+            sent.raise_for_status()
+            return sent.json()
+
+        target = send("Read this first")
+        assert (
+            reader.call("read", thread=target["thread"])["messages"][0]["id"]
+            == (target["message_id"])
+        )
+        other = send("新しいスレッド 👋")
+        filtered = reader.request(
+            "tools/call",
+            {
+                "name": "read",
+                "arguments": {
+                    "compact": True,
+                    "wait": True,
+                    "timeout_s": 20,
+                    "thread": target["thread"],
+                },
+            },
+        )["result"]
+        assert not filtered.get("isError"), filtered
+        assert filtered["structuredContent"] == {
+            "messages": [],
+            "has_more": False,
+            "timed_out": True,
+            "unread_elsewhere": 1,
+            "wait_s": 1,
+            "clamped_by": reason,
+        }
+        assert filtered["content"][0]["text"] == (
+            f"no messages (waited 1s; asked for 20s, capped by the {reason}); "
+            "1 unread in other threads"
+        )
+        assert json.loads(filtered["content"][1]["text"]) == filtered["structuredContent"]
+
+        unread = reader.call("read", compact=True, thread=other["thread"])
+        assert unread == {
+            "thread": other["thread"],
+            "messages": [
+                {
+                    "id": other["message_id"],
+                    "from": "lead",
+                    "to": "developer",
+                    "body": "新しいスレッド 👋",
+                }
+            ],
+            "has_more": False,
+            "timed_out": False,
+            "unread_elsewhere": 0,
+        }
+        assert reader.call("read", compact=True)["messages"] == []

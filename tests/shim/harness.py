@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+import anyio
 import httpx
 import mcp_types
 
@@ -173,31 +174,60 @@ class FlakyTransport(httpx.AsyncBaseTransport):
         self.inner = inner
         self.drop: Callable[[httpx.Request], bool] = lambda req: False
         self.requests: list[httpx.Request] = []
+        self._active: set[asyncio.Task[httpx.Response | None]] = set()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         if self.drop(request):
             raise httpx.ConnectError("dropped by test", request=request)
-        return await self.inner.handle_async_request(request)
+        scope = anyio.CancelScope()
+
+        async def serve_request() -> httpx.Response | None:
+            with scope:
+                return await self.inner.handle_async_request(request)
+            return None
+
+        server = asyncio.create_task(serve_request())
+        self._active.add(server)
+        try:
+            # A client cancellation must let AnyIO finish any synchronous server work.
+            response = await asyncio.shield(server)
+        except asyncio.CancelledError:
+            scope.cancel()
+            raise
+        else:
+            assert response is not None
+            return response
+        finally:
+            if server.done():
+                self._active.discard(server)
+
+    async def aclose(self) -> None:
+        await asyncio.gather(*self._active, return_exceptions=True)
+        self._active.clear()
+        await self.inner.aclose()
 
 
 @contextlib.asynccontextmanager
 async def shims(hub: Hub, app: Any, *specs: dict[str, Any]) -> AsyncIterator[list[Driver]]:
     """Start one in-process shim per spec: {secret: 'laptop', **ShimConfig overrides}."""
     drivers = []
-    try:
-        for spec in specs:
-            spec = dict(spec)
-            secret = SECRETS[spec.pop("secret", "laptop")]
-            transport = FlakyTransport(httpx.ASGITransport(app=app))
-            http = httpx.AsyncClient(transport=transport, base_url="http://hub", timeout=30)
-            client = HubClient("http://hub", http=http, retry_delays=(0.01, 0.01, 0.01))
-            shim = Shim(ShimConfig(secret=secret, url="http://hub", **spec), hub=client)
-            shim.transport = transport  # type: ignore[attr-defined]
-            d = Driver(shim)
-            await d.start()
-            drivers.append(d)
-        yield drivers
-    finally:
-        for d in drivers:
-            await d.stop()
+    async with contextlib.AsyncExitStack() as stack:
+        try:
+            for spec in specs:
+                spec = dict(spec)
+                secret = SECRETS[spec.pop("secret", "laptop")]
+                transport = FlakyTransport(httpx.ASGITransport(app=app))
+                http = await stack.enter_async_context(
+                    httpx.AsyncClient(transport=transport, base_url="http://hub", timeout=30)
+                )
+                client = HubClient("http://hub", http=http, retry_delays=(0.01, 0.01, 0.01))
+                shim = Shim(ShimConfig(secret=secret, url="http://hub", **spec), hub=client)
+                shim.transport = transport  # type: ignore[attr-defined]
+                d = Driver(shim)
+                drivers.append(d)
+                await d.start()
+            yield drivers
+        finally:
+            for d in drivers:
+                await d.stop()

@@ -252,33 +252,36 @@ async def test_ack_only_after_frame_is_flushed(app, hub: Hub, compact):
         await eventually(lambda: rev.shim.acks.acked == [d["id"]])
 
 
-async def test_blocked_write_means_no_ack(app, hub: Hub):
+@pytest.mark.parametrize("compact", [False, True])
+async def test_blocked_write_means_no_ack(app, hub: Hub, compact):
     async with shims(hub, app, DEV, REV) as (dev, rev):
         await pair(dev, rev)
         rev.stdout.write_gate.clear()
-        rev.start_call("read")
+        rev.start_call("read", compact=compact)
         await eventually(lambda: len(deliveries(hub)) == 1)
         await asyncio.sleep(0.2)
         assert deliveries(hub)[0]["acked_at"] is None
         assert rev.shim.acks.acked == []
 
 
-async def test_failed_flush_means_no_ack_and_messages_survive(app, hub: Hub, clock: FakeClock):
+@pytest.mark.parametrize("compact", [False, True])
+async def test_failed_flush_means_no_ack_and_messages_survive(app, hub: Hub, compact):
     async with shims(hub, app, DEV, REV) as (dev, rev):
         await pair(dev, rev)
         rev.stdout.fail_flush = True
-        rev.start_call("read")
+        rev.start_call("read", compact=compact)
         await eventually(lambda: rev.task.done())  # the transport dies
         [d] = deliveries(hub)
         assert d["acked_at"] is None
     # a fresh session for the same identity gets the messages
     async with shims(hub, app, REV) as (rev2,):
         await rev2.call("join", name="reviewer1")
-        got = await rev2.call("read")
+        got = await rev2.call("read", compact=compact)
         assert [m["body"] for m in got["messages"]] == ["please review"]
 
 
-async def test_error_frame_for_leased_read_cancels_instead_of_acking(app, hub: Hub):
+@pytest.mark.parametrize("compact", [False, True])
+async def test_error_frame_for_leased_read_cancels_instead_of_acking(app, hub: Hub, compact):
     async with shims(hub, app, DEV, REV) as (dev, rev):
         await pair(dev, rev)
 
@@ -287,29 +290,31 @@ async def test_error_frame_for_leased_read_cancels_instead_of_acking(app, hub: H
 
         rev.shim.after_lease_hook = boom
         with pytest.raises(ToolFailed):
-            await rev.call("read")
+            await rev.call("read", compact=compact)
         await eventually(lambda: deliveries(hub)[0]["cancelled_at"] is not None)
         assert deliveries(hub)[0]["acked_at"] is None
         rev.shim.after_lease_hook = None
-        got = await rev.call("read")
+        got = await rev.call("read", compact=compact)
         assert [m["body"] for m in got["messages"]] == ["please review"]
 
 
-async def test_lost_ack_leads_to_redelivery_after_lease(app, hub: Hub, clock: FakeClock):
+@pytest.mark.parametrize("compact", [False, True])
+async def test_lost_ack_leads_to_redelivery_after_lease(app, hub: Hub, clock: FakeClock, compact):
     async with shims(hub, app, DEV, REV) as (dev, rev):
         await pair(dev, rev)
         rev.shim.transport.drop = lambda req: req.url.path.endswith("/ack")
-        first = await rev.call("read")
+        first = await rev.call("read", compact=compact)
         await asyncio.sleep(0.2)  # ack retries all dropped
         assert deliveries(hub)[0]["acked_at"] is None
-        assert (await rev.call("read"))["messages"] == []  # still leased
+        assert (await rev.call("read", compact=compact))["messages"] == []  # still leased
         clock.advance(hub.config.delivery_lease_s + 1)
         rev.shim.transport.drop = lambda req: False
-        again = await rev.call("read")
+        again = await rev.call("read", compact=compact)
         assert [m["id"] for m in again["messages"]] == [m["id"] for m in first["messages"]]
 
 
-async def test_cancellation_after_lease_redelivers_immediately(app, hub: Hub):
+@pytest.mark.parametrize("compact", [False, True])
+async def test_cancellation_after_lease_redelivers_immediately(app, hub: Hub, compact):
     async with shims(hub, app, DEV, REV) as (dev, rev):
         await pair(dev, rev)
         leased = asyncio.Event()
@@ -320,29 +325,30 @@ async def test_cancellation_after_lease_redelivers_immediately(app, hub: Hub):
             await release.wait()
 
         rev.shim.after_lease_hook = hold
-        rid = rev.start_call("read")
+        rid = rev.start_call("read", compact=compact)
         await asyncio.wait_for(leased.wait(), 3)
         rev.cancel(rid)
         await eventually(lambda: deliveries(hub)[0]["cancelled_at"] is not None)
         await asyncio.sleep(0.1)
         assert not any(f.get("id") == rid for f in rev.stdout.written)  # never answered
         rev.shim.after_lease_hook = None
-        got = await rev.call("read")
+        got = await rev.call("read", compact=compact)
         assert [m["body"] for m in got["messages"]] == ["please review"]
         assert deliveries(hub)[0]["acked_at"] is None
 
 
-async def test_cancellation_while_waiting_leases_nothing(app, hub: Hub):
+@pytest.mark.parametrize("compact", [False, True])
+async def test_cancellation_while_waiting_leases_nothing(app, hub: Hub, compact):
     async with shims(hub, app, DEV, REV) as (dev, rev):
         await dev.call("join", name="developer")
         await rev.call("join", name="reviewer1")
-        rid = rev.start_call("read", wait=True, timeout_s=10)
+        rid = rev.start_call("read", compact=compact, wait=True, timeout_s=10)
         await eventually(lambda: hub.notifier.waiter_count() == 1)
         rev.cancel(rid)
         await eventually(lambda: hub.notifier.waiter_count() == 0)
         await dev.call("send", body="later", to="reviewer1")
         assert deliveries(hub) == []
-        got = await rev.call("read")
+        got = await rev.call("read", compact=compact)
         assert [m["body"] for m in got["messages"]] == ["later"]
 
 
@@ -409,13 +415,15 @@ async def test_rejoin_same_name_keeps_session_semantics(app, hub: Hub):
         assert (await dev.call("whoami"))["name"] == "developer"
 
 
-async def test_read_only_session(app, hub: Hub):
+@pytest.mark.parametrize("compact", [False, True])
+async def test_read_only_session(app, hub: Hub, compact):
     async with shims(hub, app, DEV, REV) as (dev, rev):
         await dev.call("join", name="developer")
         await rev.call("join", name="auditor", read_only=True)
         await dev.call("send", body="fyi", to="auditor")
         with pytest.raises(ToolFailed, match="use history"):
-            await rev.call("read")
+            await rev.call("read", compact=compact)
+        assert deliveries(hub) == []
         h = await rev.call("history")
         assert [m["body"] for m in h["messages"]] == ["fyi"]
 
@@ -766,7 +774,12 @@ async def test_overlapping_waits_share_two_messages_without_duplicates(app, hub:
         assert all(d["cancelled_at"] is None for d in deliveries(hub))
 
 
-async def test_overlapping_reads_settle_their_own_deliveries(app, hub: Hub):
+@pytest.mark.parametrize(
+    "first_compact,second_compact", [(False, False), (False, True), (True, False), (True, True)]
+)
+async def test_overlapping_reads_settle_their_own_deliveries(
+    app, hub: Hub, first_compact, second_compact
+):
     """Each delivery is settled by its own frame: A's error frame cancels A's delivery only,
     while B's result acks B's. (Frames can't be flushed together: the SDK's writer flushes after
     every frame, so a blocked flush holds back every later frame too.)"""
@@ -784,9 +797,9 @@ async def test_overlapping_reads_settle_their_own_deliveries(app, hub: Hub):
                 raise RuntimeError("A fails after leasing")
 
         rev.shim.after_lease_hook = hold_then_fail_first
-        a = rev.start_call("read", limit=1)
+        a = rev.start_call("read", limit=1, compact=first_compact)
         await asyncio.wait_for(a_leased.wait(), 3)
-        b = rev.start_call("read", limit=1)
+        b = rev.start_call("read", limit=1, compact=second_compact)
         frame_b = await rev.response(b)
         await eventually(lambda: any(d["acked_at"] for d in deliveries(hub)))
         a_release.set()
@@ -796,7 +809,9 @@ async def test_overlapping_reads_settle_their_own_deliveries(app, hub: Hub):
         first, second = deliveries(hub)
         assert first["cancelled_at"] is not None and first["acked_at"] is None  # A's
         assert second["acked_at"] is not None and second["cancelled_at"] is None  # B's
-        assert [m["body"] for m in frame_b["result"]["structuredContent"]["messages"]] == ["second"]
+        data = frame_b["result"]["structuredContent"]
+        assert [m["body"] for m in data["messages"]] == ["second"]
+        assert ("thread" in data) is second_compact
         assert rev.shim.acks.acked == [second["id"]]
         assert rev.shim.acks.cancelled == [first["id"]]
 
@@ -825,3 +840,112 @@ async def test_cancelling_a_waiting_read_leaves_the_other_reads_lease(app, hub: 
         assert [m["body"] for m in got["messages"]] == ["please review"]
         await eventually(lambda: deliveries(hub)[0]["acked_at"] is not None)
         assert len(deliveries(hub)) == 1  # A leased nothing
+
+
+@pytest.mark.parametrize("modes", [(True, True, True), (True, False, True)])
+async def test_inbox_paging_can_change_formats_and_routes_each_reply(app, hub: Hub, modes):
+    async with shims(hub, app, DEV, REV) as (dev, rev):
+        first = await pair(dev, rev)
+        await dev.call("send", thread=first, body="same thread")
+        second = (await dev.call("send", to="reviewer1", body="second thread"))["thread"]
+        await dev.call("send", thread=first, body="back to first")
+        third = (await dev.call("send", to="reviewer1", body="third thread"))["thread"]
+        await dev.call("send", thread=third, body="still third")
+
+        original = (await rev.call("history", last_n=6))["messages"]
+        seen = []
+        for page, compact in enumerate(modes):
+            result = await rev.call("read", limit=2, compact=compact)
+            expected = original[page * 2 : page * 2 + 2]
+            assert result["has_more"] is (page < 2)
+            top_level_thread = expected[0]["thread"] if compact and page != 1 else None
+            assert result.get("thread") == top_level_thread
+            for message, source in zip(result["messages"], expected, strict=True):
+                thread = message.get("thread", result.get("thread"))
+                assert thread == source["thread"]
+                assert message["id"] == source["id"]
+                if top_level_thread is not None:
+                    assert "thread" not in message
+                if compact:
+                    assert "created_at" not in message and "group" not in message
+                else:
+                    assert message == source
+                seen.append(thread)
+
+        assert seen == [first, first, second, first, third, third]
+        for thread in dict.fromkeys(seen):
+            assert (await rev.call("send", thread=thread, body="reply"))["thread"] == thread
+        assert (await rev.call("read", compact=True))["messages"] == []
+        delivered = await dev.call("read", compact=True)
+        assert {message["thread"] for message in delivered["messages"]} == {first, second, third}
+        assert [message["body"] for message in delivered["messages"]] == ["reply"] * 3
+
+
+async def test_filtered_compact_wait_preserves_messages_from_other_threads(app, hub: Hub):
+    async with shims(hub, app, DEV, REV) as (dev, rev):
+        thread = await pair(dev, rev)
+        await rev.call("read")
+        other = await dev.call("send", to="reviewer1", body="leave unread for now")
+        pending = rev.start_call("read", compact=True, wait=True, thread=thread, timeout_s=10)
+        await eventually(lambda: hub.notifier.waiter_count() == 1)
+        reply = await dev.call("send", thread=thread, body="matching thread")
+        result = (await rev.result(pending))["structuredContent"]
+        assert result["thread"] == thread
+        assert [m["id"] for m in result["messages"]] == [reply["message_id"]]
+        assert result["unread_elsewhere"] == 1
+        assert result["wait_s"] == 10 and result["timed_out"] is False
+        await eventually(lambda: hub.notifier.waiter_count() == 0)
+        result = await rev.call("read", compact=True)
+        assert result["thread"] == other["thread"]
+        assert [m["id"] for m in result["messages"]] == [other["message_id"]]
+
+
+async def test_compact_read_preserves_special_characters_and_attachment_order(app, hub: Hub):
+    async with shims(hub, app, DEV, REV) as (dev, rev):
+        thread = await pair(dev, rev)
+        await rev.call("read")
+        first = (await dev.call("put_blob", content="attachment one"))["blob_id"]
+        second = (await dev.call("put_blob", content="attachment two"))["blob_id"]
+        body = '  "quoted" \\ tab\t\n👩🏾‍💻 漢字 a\u0301\u2028x\u2029y\x01  '
+        sent = await dev.call(
+            "send", thread=thread, body=body, to="reviewer1", kind="", refs=[second, first]
+        )
+        result = await rev.result(rev.start_call("read", compact=True))
+        data = result["structuredContent"]
+        assert json.loads(result["content"][1]["text"]) == data
+        assert data["messages"] == [
+            {
+                "id": sent["message_id"], "from": "developer", "body": body, "kind": "",
+                "to": "reviewer1", "refs": [second, first],
+            }
+        ]  # fmt: skip
+
+
+@pytest.mark.parametrize("invalid", [None, [], {"enabled": True}])
+async def test_invalid_compact_argument_cannot_lease_messages(app, hub: Hub, invalid):
+    async with shims(hub, app, DEV, REV) as (dev, rev):
+        thread = await pair(dev, rev)
+        with pytest.raises(ToolFailed):
+            await rev.call("read", compact=invalid)
+        assert deliveries(hub) == []
+        result = await rev.call("read", compact=True)
+        assert result["thread"] == thread
+        assert [m["body"] for m in result["messages"]] == ["please review"]
+
+
+async def test_compact_inbox_max_page_retains_delivery_order_and_remaining_flag(app, hub: Hub):
+    async with shims(hub, app, DEV, REV) as (dev, rev):
+        thread = await pair(dev, rev)
+        first = (await rev.call("history", thread=thread))["messages"][0]["id"]
+        expected = [first]
+        for number in range(100):
+            sent = await dev.call("send", thread=thread, body=f"message {number}")
+            expected.append(sent["message_id"])
+        page = await rev.call("read", compact=True, limit=100)
+        assert page["thread"] == thread and page["has_more"]
+        assert [m["id"] for m in page["messages"]] == expected[:100]
+        assert all("thread" not in m for m in page["messages"])
+        tail = await rev.call("read", limit=100)
+        assert not tail["has_more"] and "thread" not in tail
+        assert [m["id"] for m in tail["messages"]] == expected[100:]
+        assert tail["messages"][0]["thread"] == thread
