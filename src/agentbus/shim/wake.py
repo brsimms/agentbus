@@ -290,10 +290,13 @@ class InboxListener:
                     event, data = "message", []
 
 
-async def codex_queue(codex_bin: str, thread_id: str, text: str) -> None:
+async def codex_queue(
+    codex_bin: str, thread_id: str, text: str, *, remote: str | None = None
+) -> None:
     """Queue a user message for a Codex session (`codex queue`)."""
+    remote_args = ("--remote", remote) if remote else ()
     proc = await asyncio.create_subprocess_exec(
-        codex_bin, "queue", "--thread", thread_id, "--message", text,
+        codex_bin, "queue", "--thread", thread_id, "--message", text, *remote_args,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,

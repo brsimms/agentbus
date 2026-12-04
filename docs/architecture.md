@@ -408,7 +408,7 @@ With [direct delivery](guide.md#direct-inbox-delivery), the Python shim begins c
 and hub lease as a regular read. Codex uses a private local App Server socket and verifies that
 the thread from the successful join is loaded and idle. It subscribes with `thread/resume` and
 matches the completed tool output by thread, turn, and exact batch before acknowledging. An
-active turn found during preflight gets the regular notice. If a turn starts just after
+active turn found during preflight gets the regular notice on the configured server. If a turn starts just after
 preflight, Codex can attach the batch to that same thread's active turn.
 
 Claude Code channels carry the batch with its delivery ID. The notification has no transport

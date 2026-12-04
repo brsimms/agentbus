@@ -25,13 +25,19 @@ class DirectUnavailable(Exception):
     """The client can't confirm this delivery."""
 
 
-def _check_socket(path: Path) -> None:
-    parent = path.parent.stat()
-    socket = path.stat()
-    if parent.st_uid != os.getuid() or parent.st_mode & 0o077:
-        raise DirectUnavailable("socket directory isn't private to this user")
-    if not stat.S_ISSOCK(socket.st_mode) or socket.st_uid != os.getuid():
-        raise DirectUnavailable("socket isn't owned by this user")
+def private_socket(path: Path) -> bool:
+    try:
+        parent = path.parent.stat()
+        socket = path.stat()
+    except OSError:
+        return False
+    uid = os.getuid()
+    return (
+        parent.st_uid == uid
+        and not parent.st_mode & 0o077
+        and stat.S_ISSOCK(socket.st_mode)
+        and socket.st_uid == uid
+    )
 
 
 class AppServer:
@@ -123,7 +129,8 @@ async def deliver_codex(
     compact_batch: Callable[[dict], dict],
 ) -> bool:
     try:
-        _check_socket(socket_path)
+        if not private_socket(socket_path):
+            return False
         async with (
             asyncio.timeout(HANDOFF_TIMEOUT_S),
             unix_connect(

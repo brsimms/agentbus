@@ -146,7 +146,12 @@ async def test_direct_codex_handoff(tmp_path: Path, mode: str):
                         await asyncio.to_thread(wait_for, launch_log.exists)
                         if mode in no_attach:
                             assert not pending.done()
-                        assert "sample" not in launch_log.read_text()
+                        args = launch_log.read_text().splitlines()
+                        assert "sample" not in "\n".join(args)
+                        if mode in {"missing_socket", "public_directory"}:
+                            assert "--remote" not in args
+                        else:
+                            assert args[args.index("--remote") + 1] == f"unix://{endpoint}"
                         assert receipt_count() == 0
                         assert (
                             shim.call("read", compact=True)["messages"][0]["id"]

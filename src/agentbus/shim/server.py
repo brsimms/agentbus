@@ -31,7 +31,13 @@ from agentbus.shim import fsroots
 from agentbus.shim.acks import AckingStdout, AckTracker, CancelWatchingStdin
 from agentbus.shim.client import HubClient, HubError, HubUnavailable
 from agentbus.shim.config import ConfigError, ShimConfig
-from agentbus.shim.direct import DIRECT_DEBOUNCE_S, deliver_batch, deliver_codex, encode_batch
+from agentbus.shim.direct import (
+    DIRECT_DEBOUNCE_S,
+    deliver_batch,
+    deliver_codex,
+    encode_batch,
+    private_socket,
+)
 from agentbus.shim.wake import DEBOUNCE_S, ClientStdin, InboxListener, Notifier, codex_queue
 
 log = logging.getLogger("agentbus.shim")
@@ -291,7 +297,9 @@ class Shim:
         elif self.config.push == "codex":
             if self.codex_thread_id is None:
                 raise RuntimeError("Codex session id not known yet (no tool call seen)")
-            await codex_queue(self.config.codex_bin, self.codex_thread_id, text)
+            socket = self.config.codex_app_server_socket
+            remote = f"unix://{socket}" if socket is not None and private_socket(socket) else None
+            await codex_queue(self.config.codex_bin, self.codex_thread_id, text, remote=remote)
 
     async def _deliver_claude_batch(self, token: str, available: Callable[[], bool]) -> bool:
         pending = None
