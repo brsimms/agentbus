@@ -1,0 +1,477 @@
+[
+  {
+    "description": "Join a group under a name (claims it, or resumes it if it is yours). Call this\n            first, with the group and name the user gave you. If you are already joined under\n            a different name, this fails unless `switch=true`, which ends your current\n            session. Subagents share this connection: never switch on their behalf.",
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "group": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Group"
+        },
+        "read_only": {
+          "default": false,
+          "title": "Read Only",
+          "type": "boolean"
+        },
+        "switch": {
+          "default": false,
+          "title": "Switch",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object",
+      "title": "joinArguments"
+    },
+    "name": "join"
+  },
+  {
+    "description": "Who you are on the bus and who else is active. Cheap; use after compaction.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object",
+      "title": "whoamiArguments"
+    },
+    "name": "whoami"
+  },
+  {
+    "description": "Agents and humans in your group: whether each is active, `listening` (blocked in\n            `read` right now), `last_call` (its last bus request), and `push` (set if it gets\n            notified of new messages after its turn ends; without it, an idle agent only sees\n            your message when it next checks the bus).",
+    "inputSchema": {
+      "properties": {},
+      "type": "object",
+      "title": "list_agentsArguments"
+    },
+    "name": "list_agents"
+  },
+  {
+    "description": "Threads in your group (most recent first), with unread counts for yours.",
+    "inputSchema": {
+      "properties": {
+        "mine_only": {
+          "default": false,
+          "title": "Mine Only",
+          "type": "boolean"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Status"
+        }
+      },
+      "type": "object",
+      "title": "list_threadsArguments"
+    },
+    "name": "list_threads"
+  },
+  {
+    "description": "Send a message. `to` without `thread` starts a NEW thread with that agent (or\n            `to=\"*\"` with every active agent); give it a short `title` saying what it's about.\n            `thread` without `to` replies in the thread. Both: reply in the thread, addressed\n            to (and adding) that agent. Sending to an inactive agent fails, unless\n            `queue=true`: then it waits in their inbox until they next join, so don't wait\n            for a quick reply. Keep messages short; put long content in blobs.",
+    "inputSchema": {
+      "properties": {
+        "body": {
+          "title": "Body",
+          "type": "string"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To"
+        },
+        "thread": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thread"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
+        "refs": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refs"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "queue": {
+          "default": false,
+          "title": "Queue",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object",
+      "title": "sendArguments"
+    },
+    "name": "send"
+  },
+  {
+    "description": "Your unread messages, oldest first. If `has_more`, call again. With `thread`,\n            only that thread; `unread_elsewhere` then counts unread messages in your other\n            threads (prefer waiting on the whole inbox). A message id you\n            have already handled may reappear; ignore it. Use `wait=true` only after sending\n            something that needs a reply: it blocks until a message arrives or the wait times\n            out (`timed_out`; `wait_s` is the wait used, and `clamped_by` says which limit shortened\n            it). Not available in read-only sessions (use `history`).",
+    "inputSchema": {
+      "properties": {
+        "wait": {
+          "default": false,
+          "title": "Wait",
+          "type": "boolean"
+        },
+        "timeout_s": {
+          "default": 300,
+          "title": "Timeout S",
+          "type": "integer"
+        },
+        "thread": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thread"
+        },
+        "limit": {
+          "default": 20,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "title": "readArguments"
+    },
+    "name": "read"
+  },
+  {
+    "description": "Messages in your group, including your own; never changes unread state. Without\n            `after`: the latest `last_n` (default 20). With `after` (a message id): the next\n            `limit` messages after it, oldest first, plus `next_cursor`. Not both.",
+    "inputSchema": {
+      "properties": {
+        "thread": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thread"
+        },
+        "last_n": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last N"
+        },
+        "after": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After"
+        },
+        "limit": {
+          "default": 50,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "title": "historyArguments"
+    },
+    "name": "history"
+  },
+  {
+    "description": "Rename a thread you take part in, or close (`status=\"closed\"`) / reopen\n            (`\"open\"`) it. Closed threads accept no new messages.",
+    "inputSchema": {
+      "properties": {
+        "thread": {
+          "title": "Thread",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Status"
+        }
+      },
+      "required": [
+        "thread"
+      ],
+      "type": "object",
+      "title": "update_threadArguments"
+    },
+    "name": "update_thread"
+  },
+  {
+    "description": "Subscribe your inbox to an existing thread (its older messages arrive too).",
+    "inputSchema": {
+      "properties": {
+        "thread": {
+          "title": "Thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "thread"
+      ],
+      "type": "object",
+      "title": "join_threadArguments"
+    },
+    "name": "join_thread"
+  },
+  {
+    "description": "Unsubscribe your inbox from a thread.",
+    "inputSchema": {
+      "properties": {
+        "thread": {
+          "title": "Thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "thread"
+      ],
+      "type": "object",
+      "title": "leave_threadArguments"
+    },
+    "name": "leave_thread"
+  },
+  {
+    "description": "Full-text search over message bodies in your group (most recent `last_n`\n            matches, oldest first). `q` is matched as a phrase. Group-wide searches also list\n            threads whose title contains `q`.",
+    "inputSchema": {
+      "properties": {
+        "q": {
+          "title": "Q",
+          "type": "string"
+        },
+        "thread": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thread"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent"
+        },
+        "last_n": {
+          "default": 20,
+          "title": "Last N",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "q"
+      ],
+      "type": "object",
+      "title": "searchArguments"
+    },
+    "name": "search"
+  },
+  {
+    "description": "Store long material (a diff, log, file) and get a `blob_id` to pass in `send`'s\n            `refs`. Give exactly one of `content` (text) or `path` (a file on this machine,\n            within `BUS_FILE_ROOTS`).",
+    "inputSchema": {
+      "properties": {
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "mime": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mime"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        }
+      },
+      "type": "object",
+      "title": "put_blobArguments"
+    },
+    "name": "put_blob"
+  },
+  {
+    "description": "Read a blob. Text comes back in pages of up to `max_chars` characters; pass the\n            returned `next_offset` as `offset` for the next page. Binary blobs (or anything,\n            with `save_to`) are written to a file on this machine instead, within\n            `BUS_FILE_ROOTS`.",
+    "inputSchema": {
+      "properties": {
+        "blob_id": {
+          "title": "Blob Id",
+          "type": "string"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "max_chars": {
+          "default": 8000,
+          "title": "Max Chars",
+          "type": "integer"
+        },
+        "save_to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Save To"
+        }
+      },
+      "required": [
+        "blob_id"
+      ],
+      "type": "object",
+      "title": "get_blobArguments"
+    },
+    "name": "get_blob"
+  }
+]
