@@ -149,6 +149,9 @@ Start with the [architecture doc](docs/architecture.md). Coding agents should re
 [`AGENTS.md`](AGENTS.md) first. Browser tests use an installed Google Chrome and are skipped without
 it.
 
+Run `uv run python scripts/benchmark.py` to measure send, read, ack and dashboard requests
+with synthetic history in disposable databases.
+
 ## License
 
 [MIT](LICENSE)

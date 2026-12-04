@@ -86,17 +86,92 @@ def test_reversed_thread_loads_keep_the_latest_selection(browser, tmp_path: Path
         page, _ = open_ui(browser, hub.url)
         page.wait_for_selector(f'li[data-thread="{tx}"]')
         held: list = []
-        page.route(f"**/v1/admin/export/thread/{tx}*", lambda route: held.append(route))
+        page.route(f"**/v1/admin/threads/{tx}/view*", lambda route: held.append(route))
         page.click(f'li[data-thread="{tx}"]')
         page.wait_for_timeout(200)
         page.click(f'li[data-thread="{ty}"]')
         page.wait_for_selector("text=thread Y body")
         for route in held:
             route.continue_()
-        page.unroute(f"**/v1/admin/export/thread/{tx}*")
+        page.unroute(f"**/v1/admin/threads/{tx}/view*")
         page.wait_for_timeout(500)
         assert "thread Y body" in page.inner_text("#messages")
         assert "thread X body" not in page.inner_text("#messages")
+
+
+def test_long_thread_opens_a_page_and_search_jumps_to_an_older_message(browser, tmp_path):
+    with running_hub(tmp_path) as hub:
+        bus = Bus(hub.url)
+        a, b = bus.join("default", "a"), bus.join("default", "b")
+        first = bus.send(a, "uniquelysearchable", to="b")
+        thread = first["thread"]
+        for i in range(1, 130):
+            bus.send(a, f"body {i}", thread=thread)
+
+        page, problems = open_ui(browser, hub.url)
+        exports = []
+        page.on("request", lambda r: exports.append(r.url) if "/export/thread/" in r.url else None)
+        page.click(f'li[data-thread="{thread}"]')
+        page.wait_for_selector(".msg:has-text('body 129')")
+        assert page.locator(".msg").count() == 100
+        page.wait_for_selector("#live.on")
+        page.evaluate("""() => {
+          const append = appendMessage;
+          window.releaseMessage = {};
+          appendMessage = (m) => {
+            if (m.body.startsWith("delayed")) window.releaseMessage[m.body] = () => append(m);
+            else append(m);
+          };
+        }""")
+        bus.send(b, "delayed frame", thread=thread)
+        bus.send(b, "arrived first", thread=thread)
+        bus.send(b, "delayed at the tail", thread=thread)
+        page.wait_for_selector(".msg:has-text('arrived first')")
+        page.eval_on_selector("#messages", "(box) => { box.scrollTop = 0; }")
+        anchor = page.locator(".msg").first
+        anchor_id = anchor.get_attribute("data-msg")
+        anchor = page.locator(f'.msg[data-msg="{anchor_id}"]')
+        y = anchor.bounding_box()["y"]
+        page.click("#older-messages")
+        page.wait_for_selector(".msg:has-text('uniquelysearchable')", state="attached")
+        assert page.locator(".msg").count() == 131
+        assert abs(anchor.bounding_box()["y"] - y) < 2
+        # The pagination snapshot counts both messages, but only covers the older page.
+        page.evaluate("() => Object.values(window.releaseMessage).forEach((release) => release())")
+        page.wait_for_selector(".msg:has-text('delayed at the tail')", state="attached")
+        assert page.locator(".msg .body").all_inner_texts()[-3:] == [
+            "delayed frame",
+            "arrived first",
+            "delayed at the tail",
+        ]
+
+        page.fill("#search-input", "uniquelysearchable")
+        page.press("#search-input", "Enter")
+        page.click("#search-results li:has-text('uniquelysearchable')")
+        page.wait_for_selector('.msg.flash:has-text("uniquelysearchable")')
+        assert page.locator(".msg").count() == 100
+        assert not page.locator(".msg:has-text('body 129')").count()
+
+        # A live append must not skip the 30 unseen messages after this historical page.
+        bus.send(b, "new at the tail", thread=thread)
+        page.wait_for_function("(id) => state.threads.get(id).message_count === 134", arg=thread)
+        assert not page.locator(".msg:has-text('new at the tail')").count()
+        page.click("#newer-messages")
+        page.wait_for_selector(".msg:has-text('new at the tail')", state="attached")
+        assert page.locator(".msg").count() == 134
+
+        blob = bus.http.post(
+            "/v1/blobs",
+            content=b"preview contents",
+            headers=b | {"Content-Type": "text/plain"},
+        ).json()["blob_id"]
+        bus.send(b, "live attachment", thread=thread, refs=[blob])
+        attachment = page.locator(".msg:has-text('live attachment')")
+        attachment.get_by_role("button", name="Show").click()
+        attachment.get_by_text("preview contents").wait_for()
+        assert exports == []
+        assert problems == []
+        page.close()
 
 
 def test_overflow_reconnects_and_resyncs(browser, tmp_path: Path):
@@ -149,7 +224,7 @@ def test_message_racing_the_thread_snapshot_is_not_lost(browser, tmp_path: Path)
         def snapshot_then_hold(route):
             held.append((route, route.fetch()))  # snapshot taken now, delivered later
 
-        page.route(f"**/v1/admin/export/thread/{t}*", snapshot_then_hold)
+        page.route(f"**/v1/admin/threads/{t}/view*", snapshot_then_hold)
         page.click(f'li[data-thread="{t}"]')
         page.wait_for_timeout(300)
         assert held
@@ -157,7 +232,7 @@ def test_message_racing_the_thread_snapshot_is_not_lost(browser, tmp_path: Path)
         page.wait_for_timeout(300)
         route, response = held[0]
         route.fulfill(response=response)  # stale snapshot without the new message
-        page.unroute(f"**/v1/admin/export/thread/{t}*")
+        page.unroute(f"**/v1/admin/threads/{t}/view*")
         page.wait_for_selector("text=after the snapshot", timeout=5000)
         assert page.locator(".msg").count() == 2
 

@@ -389,6 +389,8 @@ The pages:
     in the background, and all motion stops if your system asks for reduced motion.
 - **Threads**: the list, each thread's messages, and an **Events** tab with the audit log and
   deliveries (who received what, acked or not).
+  - **Messages:** open a page of recent messages and use the older and newer controls to
+    move through the thread. Search results open around the matching message.
   - **Filters:** filter by open or closed. Explore's links add filters, shown as chips above the
     list:
     - **with: dev, reviewer** (threads with any of them) or **between: dev, reviewer** (threads

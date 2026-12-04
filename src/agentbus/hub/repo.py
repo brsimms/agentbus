@@ -25,13 +25,30 @@ THREAD_REV = """(SELECT coalesce(max(seq), 0) FROM messages WHERE thread_id = {t
   + (SELECT coalesce(max(seq), 0) FROM events WHERE thread_id = {t})"""
 
 
-def in_window(alias: str = "") -> str:
-    """SQL: the message (`alias`.created_at) is in the window given by the `:since` and
-    `:until` parameters, either of which may be null for open-ended. Shared by the activity
-    aggregates and the thread list's time filter, so the two agree on what "a thread
-    active in the window" means."""
+def in_window(since: str | None, until: str | None, alias: str = "") -> str:
+    """An inclusive message window. Omit open bounds so SQLite can use a range scan."""
     col = f"{alias}.created_at" if alias else "created_at"
-    return f"(:since IS NULL OR {col} >= :since) AND (:until IS NULL OR {col} <= :until)"
+    bounds = []
+    if since is not None:
+        bounds.append(f"{col} >= :since")
+    if until is not None:
+        bounds.append(f"{col} <= :until")
+    return " AND ".join(bounds) or "1"
+
+
+def pending_counts(
+    c: sqlite3.Connection, identity_id: str, now: str, thread_id: str | None = None
+) -> tuple[int, int]:
+    """Return unacknowledged and leased counts, with leased messages included in both."""
+    thread = "AND p.thread_id = :thread" if thread_id is not None else ""
+    unread, leased = c.execute(
+        f"""
+        SELECT count(*), coalesce(sum({_LIVE_LEASE}), 0) FROM pending_unacked p
+        WHERE p.identity_id = :me {thread}
+        """,
+        {"me": identity_id, "thread": thread_id, "now": now},
+    ).fetchone()
+    return unread, leased
 
 
 @dataclass(frozen=True)
@@ -505,25 +522,19 @@ class Repo:
         names = sorted(set(agents or []))
         kind_set = sorted(set(kinds or []))
         ranged = since is not None or until is not None
+        window = in_window(since, until, "m")
         c = self.db.conn()
         rows = c.execute(
             f"""
             SELECT t.*, {THREAD_REV.format(t="t.id")} AS rev,
               CASE WHEN :ranged THEN (SELECT count(*) FROM messages m
-                                      WHERE m.thread_id = t.id AND {in_window("m")})
+                                      WHERE m.thread_id = t.id AND {window})
               END AS in_range,
               (SELECT count(*) FROM messages m WHERE m.thread_id = t.id) AS message_count,
               EXISTS (SELECT 1 FROM participants p
                       WHERE p.thread_id = t.id AND p.identity_id = :viewer) AS mine,
-              (SELECT count(*) FROM messages m
-                 WHERE m.thread_id = t.id AND m.from_identity != :viewer
-                   AND NOT EXISTS (SELECT 1 FROM receipts r
-                                   WHERE r.message_seq = m.seq AND r.identity_id = :viewer)
-                   AND NOT EXISTS (SELECT 1 FROM delivery_items di
-                                   JOIN deliveries d ON d.id = di.delivery_id
-                                   WHERE di.message_seq = m.seq AND d.identity_id = :viewer
-                                     AND d.acked_at IS NULL AND d.cancelled_at IS NULL
-                                     AND d.lease_expires > :now)
+              (SELECT count(*) FROM pending_unacked p
+                 WHERE p.thread_id = t.id AND p.identity_id = :viewer AND NOT {_LIVE_LEASE}
               ) AS unread  -- the inbox definition: no receipt and no live lease
             FROM threads t
             WHERE t.group_id = :group_id
@@ -536,7 +547,7 @@ class Repo:
                 WHERE p.thread_id = t.id AND i.name IN (SELECT value FROM json_each(:agents))
               ) >= :need)
               AND ((NOT :ranged AND :n_kinds = 0) OR EXISTS (
-                SELECT 1 FROM messages m WHERE m.thread_id = t.id AND {in_window("m")}
+                SELECT 1 FROM messages m WHERE m.thread_id = t.id AND {window}
                   AND (:n_kinds = 0
                        OR coalesce(m.kind, '') IN (SELECT value FROM json_each(:kinds)))))
             ORDER BY t.last_activity DESC, t.id DESC
@@ -643,20 +654,13 @@ class Repo:
 
         Returns up to `limit + 1` rows so the caller can compute `has_more`.
         """
+        thread = "AND p.thread_id = :thread" if thread_id is not None else ""
         return c.execute(
             f"""
             {_MESSAGE_SELECT}
-            JOIN participants p ON p.thread_id = m.thread_id AND p.identity_id = :me
-            WHERE m.from_identity != :me
-              AND (:thread IS NULL OR m.thread_id = :thread)
-              AND NOT EXISTS (SELECT 1 FROM receipts r
-                              WHERE r.message_seq = m.seq AND r.identity_id = :me)
-              AND NOT EXISTS (SELECT 1 FROM delivery_items di
-                              JOIN deliveries d ON d.id = di.delivery_id
-                              WHERE di.message_seq = m.seq AND d.identity_id = :me
-                                AND d.acked_at IS NULL AND d.cancelled_at IS NULL
-                                AND d.lease_expires > :now)
-            ORDER BY m.seq
+            JOIN pending_unacked p ON p.message_seq = m.seq
+            WHERE p.identity_id = :me {thread} AND NOT {_LIVE_LEASE}
+            ORDER BY p.message_seq
             LIMIT :limit
             """,
             {"me": identity_id, "thread": thread_id, "now": self.now(), "limit": limit + 1},
@@ -671,17 +675,9 @@ class Repo:
         if thread_id is None:
             return 0
         row = c.execute(
-            """
-            SELECT count(*) FROM messages m
-            JOIN participants p ON p.thread_id = m.thread_id AND p.identity_id = :me
-            WHERE m.from_identity != :me AND m.thread_id != :thread
-              AND NOT EXISTS (SELECT 1 FROM receipts r
-                              WHERE r.message_seq = m.seq AND r.identity_id = :me)
-              AND NOT EXISTS (SELECT 1 FROM delivery_items di
-                              JOIN deliveries d ON d.id = di.delivery_id
-                              WHERE di.message_seq = m.seq AND d.identity_id = :me
-                                AND d.acked_at IS NULL AND d.cancelled_at IS NULL
-                                AND d.lease_expires > :now)
+            f"""
+            SELECT count(*) FROM pending_unacked p
+            WHERE p.identity_id = :me AND p.thread_id != :thread AND NOT {_LIVE_LEASE}
             """,
             {"me": identity_id, "thread": thread_id, "now": self.now()},
         ).fetchone()
@@ -729,12 +725,10 @@ class Repo:
         currently leased (the inbox query, minus the lease exclusion)."""
         return c.execute(
             f"""
-            {_MESSAGE_SELECT_LEASED}
-            JOIN participants p ON p.thread_id = m.thread_id AND p.identity_id = :me
-            WHERE m.from_identity != :me
-              AND NOT EXISTS (SELECT 1 FROM receipts r
-                              WHERE r.message_seq = m.seq AND r.identity_id = :me)
-            ORDER BY m.seq
+            SELECT m.*, {_LIVE_LEASE} AS leased FROM ({_MESSAGE_SELECT}) m
+            JOIN pending_unacked p ON p.message_seq = m.seq
+            WHERE p.identity_id = :me
+            ORDER BY p.message_seq
             """,
             {"me": identity_id, "now": self.now()},
         ).fetchall()
@@ -891,15 +885,10 @@ _MESSAGE_SELECT = """
     JOIN groups g ON g.id = m.group_id
 """
 
-_MESSAGE_SELECT_LEASED = """
-    SELECT m.*, f.name AS from_name, t.name AS to_name, g.name AS group_name,
-      EXISTS (SELECT 1 FROM delivery_items di JOIN deliveries d ON d.id = di.delivery_id
-              WHERE di.message_seq = m.seq AND d.identity_id = :me AND d.acked_at IS NULL
-                AND d.cancelled_at IS NULL AND d.lease_expires > :now) AS leased
-    FROM messages m
-    JOIN identities f ON f.id = m.from_identity
-    LEFT JOIN identities t ON t.id = m.to_identity
-    JOIN groups g ON g.id = m.group_id
+_LIVE_LEASE = """
+    EXISTS (SELECT 1 FROM delivery_items di JOIN deliveries d ON d.id = di.delivery_id
+            WHERE di.message_seq = p.message_seq AND d.identity_id = p.identity_id
+              AND d.acked_at IS NULL AND d.cancelled_at IS NULL AND d.lease_expires > :now)
 """
 
 _EVENT_FILTERS = {"type", "group_id", "identity_id", "session_id", "thread_id"}

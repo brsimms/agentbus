@@ -477,7 +477,7 @@ def test_a_removed_thread_never_comes_back_from_an_older_response(browser, tmp_p
         def hold(route):
             held.append((route, route.fetch()))
 
-        page.route("**/v1/admin/export/thread/*", hold)
+        page.route("**/v1/admin/threads/*/view*", hold)
         page.route("**/v1/admin/threads?*", hold)
         page.click(f'li[data-thread="{s["thread"]}"]')
         page.select_option("#status-filter", "")
@@ -492,7 +492,7 @@ def test_a_removed_thread_never_comes_back_from_an_older_response(browser, tmp_p
         for route, response in held:
             assert response.ok  # both still contain the thread
             route.fulfill(response=response)
-        page.unroute("**/v1/admin/export/thread/*")
+        page.unroute("**/v1/admin/threads/*/view*")
         page.unroute("**/v1/admin/threads?*")
         page.wait_for_timeout(500)
         assert page.evaluate(f"() => !state.threads.has('{s['thread']}') && state.thread === null")
@@ -1323,7 +1323,7 @@ def test_a_failed_resync_still_applies_what_raced_it(browser, tmp_path):
         page.evaluate(f"() => gotoThreads({{ thread: '{t}' }})")
         page.wait_for_selector("#thread-title:text('Parser fix')")
         held = []
-        page.route("**/v1/admin/export/thread/*", lambda route: held.append(route))
+        page.route("**/v1/admin/threads/*/view*", lambda route: held.append(route))
         page.evaluate(f"() => {{ openThread('{t}', null, {{ resync: true }}); }}")
         while not held:
             page.wait_for_timeout(50)
@@ -1332,7 +1332,7 @@ def test_a_failed_resync_still_applies_what_raced_it(browser, tmp_path):
         page.wait_for_function(f"() => state.threads.get('{t}')?.title === 'During failed export'")
         page.wait_for_function("() => state.pendingThreadFrames.length > 0")
         held[0].fulfill(status=503, body='{"error": "unavailable"}')
-        page.unroute("**/v1/admin/export/thread/*")
+        page.unroute("**/v1/admin/threads/*/view*")
         page.wait_for_selector("#thread-title:text('During failed export')")
         page.wait_for_selector('.msg:has-text("raced")')
         assert page.evaluate("() => [state.loadingThread, state.pendingThreadFrames.length,"

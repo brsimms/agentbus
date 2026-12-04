@@ -211,12 +211,9 @@ def _details(hub: Hub, c: sqlite3.Connection, scope: Scope, p: dict[str, Any]) -
     out: dict[str, Any] = {}
     unread: dict[str, int] = {}
     for r in c.execute(
-        f"""SELECT i.name, count(*) AS n FROM messages m
-            JOIN participants pa ON pa.thread_id = m.thread_id
-            JOIN identities i ON i.id = pa.identity_id
-            WHERE m.thread_id IN ({q.threads}) AND m.from_identity != pa.identity_id
-              AND NOT EXISTS (SELECT 1 FROM receipts r
-                              WHERE r.message_seq = m.seq AND r.identity_id = pa.identity_id)
+        f"""SELECT i.name, count(*) AS n FROM pending_unacked p
+            JOIN identities i ON i.id = p.identity_id
+            WHERE p.thread_id IN ({q.threads})
             GROUP BY i.name ORDER BY i.name""",
         p,
     ):

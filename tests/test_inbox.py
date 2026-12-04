@@ -270,6 +270,17 @@ async def test_leaving_thread_removes_its_messages_from_inbox(client, dev, rev):
     assert (await read(client, rev))["messages"] == []
 
 
+async def test_late_ack_while_absent_survives_rejoining(client, hub, clock, dev, rev):
+    t = await thread_with(client, dev, rev, 2)
+    delivery = (await read(client, rev, limit=1))["delivery_id"]
+    await client.delete(f"/v1/threads/{t}/participants/me", headers=bearer(rev))
+    clock.advance(hub.config.delivery_lease_s)
+    assert await ack(client, rev, delivery) == {"ok": True, "acked": 1}
+
+    await client.post(f"/v1/threads/{t}/participants", headers=bearer(rev))
+    assert bodies(await read(client, rev, thread=t)) == ["m2"]
+
+
 # read-only
 
 

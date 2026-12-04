@@ -17,7 +17,7 @@ from typing import Any
 from agentbus.clock import from_iso, to_iso
 from agentbus.hub.errors import ApiError
 from agentbus.hub.identity import Caller, admin_viewer, list_agents
-from agentbus.hub.repo import THREAD_REV, in_window
+from agentbus.hub.repo import THREAD_REV, in_window, pending_counts
 from agentbus.hub.state import Hub
 
 MAX_WINDOW_DAYS = 366  # beyond this, use a narrower window (cost grows with the window)
@@ -61,9 +61,9 @@ def _window(hub: Hub, since: str | None, until: str | None) -> tuple[str | None,
 
 
 # The window's messages, then one row per (message, recipient): see the module docstring.
-_EDGES = f"""
+_EDGES = """
 WITH win AS (
-  SELECT * FROM messages WHERE group_id = :g AND {in_window()}
+  SELECT * FROM messages WHERE group_id = :g AND {window}
 ), edges AS (
   SELECT w.seq, w.thread_id, w.kind, w.created_at, w.from_identity AS src, w.to_identity AS dst
   FROM win w WHERE w.to_identity IS NOT NULL
@@ -89,30 +89,16 @@ def _watermark(c, group_id: str, until: str) -> int:
 def _unread(c, identity_ids: list[str], now: str) -> dict[str, tuple[int, int]]:
     """identity id -> (unread, leased): messages in its threads from others with no receipt,
     and of those, how many sit in a live lease."""
-    out: dict[str, tuple[int, int]] = {}
-    for iid in identity_ids:
-        row = c.execute(
-            """
-            SELECT count(*) AS unread,
-              coalesce(sum(EXISTS (
-                SELECT 1 FROM delivery_items di JOIN deliveries d ON d.id = di.delivery_id
-                WHERE di.message_seq = m.seq AND d.identity_id = :i AND d.acked_at IS NULL
-                  AND d.cancelled_at IS NULL AND d.lease_expires > :now)), 0) AS leased
-            FROM messages m JOIN participants p ON p.thread_id = m.thread_id
-            WHERE p.identity_id = :i AND m.from_identity != :i
-              AND NOT EXISTS (SELECT 1 FROM receipts r
-                              WHERE r.message_seq = m.seq AND r.identity_id = :i)
-            """,
-            {"i": iid, "now": now},
-        ).fetchone()
-        out[iid] = (row["unread"], row["leased"])
-    return out
+    return {iid: pending_counts(c, iid, now) for iid in identity_ids}
 
 
 def activity(hub: Hub, group: str, since: str | None, until: str | None) -> dict[str, Any]:
     viewer: Caller = admin_viewer(hub, group)
     since_ts, until_ts = _window(hub, since, until)
     p = {"g": viewer.group_id, "since": since_ts, "until": until_ts}
+    window = in_window(since_ts, until_ts)
+    message_window = in_window(since_ts, until_ts, "m")
+    edges = _EDGES.format(window=window)
     with hub.db.snapshot() as c:
         idents = c.execute(
             "SELECT id, name, origin, created_at, retired_at FROM identities WHERE group_id = ?",
@@ -131,7 +117,7 @@ def activity(hub: Hub, group: str, since: str | None, until: str | None) -> dict
         last_sent: dict[str, str] = {}
         for r in c.execute(
             f"""SELECT from_identity AS f, count(*) AS n, max(created_at) AS last FROM messages
-                WHERE group_id = :g AND {in_window()} GROUP BY from_identity""",
+                WHERE group_id = :g AND {window} GROUP BY from_identity""",
             p,
         ):
             name = names[r["f"]]
@@ -143,7 +129,7 @@ def activity(hub: Hub, group: str, since: str | None, until: str | None) -> dict
         received: dict[str, int] = {}
         last_received: dict[str, str] = {}
         for r in c.execute(
-            _EDGES
+            edges
             + """
             SELECT src, dst, kind, count(*) AS n, min(created_at) AS first,
                    max(created_at) AS last FROM edges
@@ -165,14 +151,14 @@ def activity(hub: Hub, group: str, since: str | None, until: str | None) -> dict
             pair["from_a" if src == a else "from_b"] += n
             kind = r["kind"] if r["kind"] is not None else UNTAGGED
             pair["kinds"][kind] = pair["kinds"].get(kind, 0) + n
-        for r in c.execute(_EDGES + "SELECT DISTINCT src, dst, thread_id FROM edges", p):
+        for r in c.execute(edges + "SELECT DISTINCT src, dst, thread_id FROM edges", p):
             src, dst = names[r["src"]], names[r["dst"]]
             if src != dst:
                 pairs[tuple(sorted((src, dst)))]["threads"].add(r["thread_id"])
         kinds = {
             (r["kind"] if r["kind"] is not None else UNTAGGED): r["n"]
             for r in c.execute(
-                f"SELECT kind, count(*) AS n FROM messages WHERE group_id = :g AND {in_window()} "
+                f"SELECT kind, count(*) AS n FROM messages WHERE group_id = :g AND {window} "
                 "GROUP BY kind ORDER BY n DESC", p)
         }  # fmt: skip
         # Per kind, for the kind panel: who sent it, which threads, and when last.
@@ -180,7 +166,7 @@ def activity(hub: Hub, group: str, since: str | None, until: str | None) -> dict
         for r in c.execute(
             f"""SELECT kind, from_identity AS f, thread_id, count(*) AS n,
                        max(created_at) AS last FROM messages
-                WHERE group_id = :g AND {in_window()} GROUP BY kind, from_identity, thread_id""",
+                WHERE group_id = :g AND {window} GROUP BY kind, from_identity, thread_id""",
             p,
         ):
             k = kind_stats.setdefault(
@@ -194,7 +180,7 @@ def activity(hub: Hub, group: str, since: str | None, until: str | None) -> dict
         threads = [dict(r) for r in c.execute(
             f"""SELECT t.id, t.title, t.status, count(m.seq) AS count, t.last_activity
                 FROM threads t JOIN messages m ON m.thread_id = t.id
-                WHERE t.group_id = :g AND {in_window("m")}
+                WHERE m.group_id = :g AND t.group_id = :g AND {message_window}
                 GROUP BY t.id ORDER BY max(m.seq) DESC""", p)]  # fmt: skip
         for t in threads:  # so the page can derive an agent's threads
             t["participants"] = hub.repo.participant_names(c, t["id"])
@@ -202,7 +188,7 @@ def activity(hub: Hub, group: str, since: str | None, until: str | None) -> dict
             f"""SELECT m.id, m.seq, m.thread_id, t.title, m.from_identity, m.to_identity, m.kind,
                        m.body, m.created_at
                 FROM messages m JOIN threads t ON t.id = m.thread_id
-                WHERE m.group_id = :g AND {in_window("m")}
+                WHERE m.group_id = :g AND t.group_id = :g AND {message_window}
                 ORDER BY m.seq DESC LIMIT 1""", p).fetchone()  # fmt: skip
         # In the same snapshot: the newest message seq it reflects (frames with a higher seq are
         # new to it), and the window's latest messages for the timeline and drill-downs.
@@ -223,7 +209,7 @@ def activity(hub: Hub, group: str, since: str | None, until: str | None) -> dict
             for r in reversed(c.execute(
                 f"""SELECT id, seq, thread_id, from_identity AS f, to_identity AS t, kind, body,
                            created_at FROM messages
-                    WHERE group_id = :g AND {in_window()}
+                    WHERE group_id = :g AND {window}
                     ORDER BY seq DESC LIMIT :n""", p | {"n": RECENT_MAX}).fetchall())
         ]  # fmt: skip
         unread = _unread(
@@ -320,7 +306,7 @@ def series(
         rows = c.execute(
             f"""SELECT m.created_at, m.thread_id, i.name AS sender FROM messages m
                 JOIN identities i ON i.id = m.from_identity
-                WHERE m.group_id = :g AND {in_window("m")}""",
+                WHERE m.group_id = :g AND {in_window(since_ts, until_ts, "m")}""",
             {"g": viewer.group_id, "since": since_ts, "until": until_ts},
         ).fetchall()
     epoch = from_iso("1970-01-01T00:00:00Z")

@@ -33,7 +33,7 @@ may be new to the others:
 | Consumer | Baseline |
 |---|---|
 | The Threads list | Its rows' `rev` |
-| The open thread | Its export's `rev` |
+| The open thread | Its thread view's `rev` |
 | Explore | `thread_revs` in the activity response, for every thread in the group |
 | The Participants pane | Its response's `rev`, and `seq` for message counts |
 
@@ -50,10 +50,14 @@ A `thread` frame is applied to a filtered list exactly, never approximately:
 
 ## Pages
 
-**Threads** shows the list, the open thread and the Participants pane. Outside a time filter's range,
-messages are dimmed rather than hidden: the one just before often explains it. The pane's counts
-update from frames. Acks don't change a thread's `rev`, so a delivery or identity change during a
-request makes the pane ask again.
+**Threads** shows the list, the open thread and the Participants pane. The open thread uses
+`GET /v1/admin/threads/{id}/view` to retrieve a page of messages alongside thread metadata and the
+revision. The endpoint returns up to 100 messages in sequence order. The exclusive `before` and
+`after` cursors move through the thread. An `around` message ID or `focus=range` opens near a
+matching message. Outside a time filter's range, messages are dimmed. The view reports counts
+for the whole thread. Downloads use the separate export endpoint. The Participants pane's counts update from
+frames. Acks don't change a thread's `rev`, so a delivery or identity change during a request makes
+the pane ask again.
 
 **Explore** shows one group's traffic. One selection (an agent, a pair, a thread or a kind) links the
 graph, timeline and details panel, and only `selThreads`, `selAgents` and `selKinds` interpret it.

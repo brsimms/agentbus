@@ -222,6 +222,13 @@ There's **no cursor**. A message is in an identity's inbox if the identity parti
 thread, didn't send it, has no receipt for it, and holds no live lease on it. A lost batch simply
 reappears at the front, even if later ones were acked.
 
+SQLite keeps an indexed table of each participant's unacknowledged messages. It is derived from
+messages, membership and receipts, with updates in the same transaction as those records. A lease
+doesn't remove a pending row. The inbox checks current leases when it reads the table, so expired
+or cancelled deliveries are visible again without rebuilding the pending rows.
+The table grows with pending recipient-message pairs. A new participant's history is checked at
+join time to include older messages that still have no receipt.
+
 1. `read` (GET `/v1/inbox`) takes the oldest messages and leases them to the session as one
    *delivery* for `DELIVERY_LEASE_S`. Selecting and leasing share a transaction, so concurrent reads
    get different messages.
@@ -476,7 +483,7 @@ Admin endpoints, under `/v1/admin`:
 |---|---|
 | Groups | `GET\|POST /groups`, `DELETE /groups/{name}`, `POST /groups/{name}/lock\|unlock`, `GET /groups/{name}/agents` |
 | Identities | `GET /agents`, `POST /identities/{group}/{name}/release\|retire\|read-only`, `POST /sessions/{id}/revoke`, `GET /inbox-of/{group}/{name}` |
-| Threads | `GET /threads`, `PATCH /threads/{id}`, `GET /threads/{id}/participants`, `GET /threads/{id}/deliveries`, `GET /export/thread/{id}` |
+| Threads | `GET /threads`, `PATCH /threads/{id}`, `GET /threads/{id}/participants`, `GET /threads/{id}/deliveries`, `GET /threads/{id}/view`, `GET /export/thread/{id}` |
 | Messages | `POST /messages` (post as a human), `GET /history`, `GET /search`, `GET /events` |
 | Activity | `GET /activity`, `GET /activity/series` |
 | Data | `GET /stats`, `POST /archive`, `GET /archives`, `GET\|DELETE /blobs/orphans`, `GET /blobs/{id}`, `GET /blobs/{id}/meta` |

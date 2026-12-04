@@ -7,6 +7,7 @@ from typing import Any
 from agentbus.hub.blobs import blob_path, meta_dict
 from agentbus.hub.errors import ApiError
 from agentbus.hub.identity import Caller
+from agentbus.hub.repo import in_window, pending_counts
 from agentbus.hub.state import Hub
 from agentbus.mime import is_text
 
@@ -14,6 +15,7 @@ SEARCH_DEFAULT, SEARCH_MAX = 50, 200
 TITLE_MATCHES_MAX = 20
 EVENTS_DEFAULT, EVENTS_MAX = 100, 500
 INLINE_BLOB_MAX_BYTES = 32 * 1024
+THREAD_PAGE_SIZE = 100
 
 
 def _range(name: str, value: int, maximum: int) -> None:
@@ -254,19 +256,7 @@ def thread_participants(hub: Hub, caller: Caller, thread_id: str) -> dict[str, A
         current = r["joined_at"] is not None
         unread = leased = None
         if current and r["origin"] == "agent":
-            unread, leased = c.execute(
-                """
-                SELECT count(*), coalesce(sum(EXISTS (
-                  SELECT 1 FROM delivery_items di JOIN deliveries d ON d.id = di.delivery_id
-                  WHERE di.message_seq = m.seq AND d.identity_id = :i AND d.acked_at IS NULL
-                    AND d.cancelled_at IS NULL AND d.lease_expires > :now)), 0)
-                FROM messages m
-                WHERE m.thread_id = :t AND m.from_identity != :i
-                  AND NOT EXISTS (SELECT 1 FROM receipts r
-                                  WHERE r.message_seq = m.seq AND r.identity_id = :i)
-                """,
-                {"t": thread_id, "i": r["id"], "now": hub.repo.now()},
-            ).fetchone()
+            unread, leased = pending_counts(c, r["id"], hub.repo.now(), thread_id)
         # For a former participant: when it left (its last leave), or, retired without leaving,
         # when it was retired. Its join time went with the participations row.
         left_at = None if current else (r["left_at"] or r["retired_at"])
@@ -279,7 +269,99 @@ def thread_participants(hub: Hub, caller: Caller, thread_id: str) -> dict[str, A
     return {"thread": thread_id, "participants": out}
 
 
-# export
+# thread view and export
+
+
+_THREAD_MESSAGES = """
+    SELECT m.*, f.name AS from_name, t.name AS to_name, g.name AS group_name
+    FROM messages m
+    JOIN identities f ON f.id = m.from_identity
+    LEFT JOIN identities t ON t.id = m.to_identity
+    JOIN groups g ON g.id = m.group_id
+    WHERE m.thread_id = ?
+"""
+
+
+def thread_view(
+    hub: Hub,
+    caller: Caller,
+    thread_id: str,
+    *,
+    before: int | None,
+    after: int | None,
+    around: str | None,
+    since: str | None,
+    until: str | None,
+    focus_range: bool,
+) -> dict[str, Any]:
+    if sum(x is not None for x in (before, after, around)) + focus_range > 1:
+        raise ApiError(422, "conflicting_params", "choose one of before, after, around or focus")
+    if focus_range and since is None and until is None:
+        raise ApiError(422, "missing_range", "focus=range requires since or until")
+    c = hub.db.conn()
+    _thread_scope(hub, c, caller, thread_id)
+    first, latest = c.execute(
+        """SELECT (SELECT min(seq) FROM messages WHERE thread_id = :t),
+                  (SELECT coalesce(max(seq), 0) FROM messages WHERE thread_id = :t)""",
+        {"t": thread_id},
+    ).fetchone()
+    range_stats = None
+    if since is not None or until is not None:
+        count, start, total = c.execute(
+            f"""SELECT count(*), min(seq), (SELECT count(*) FROM messages WHERE thread_id = :t)
+                FROM messages WHERE thread_id = :t AND {in_window(since, until)}""",
+            {"t": thread_id, "since": since, "until": until},
+        ).fetchone()
+        range_stats = {"count": count, "total": total, "first_seq": start}
+
+    focus = range_stats["first_seq"] if focus_range and range_stats else None
+    if around is not None:
+        row = c.execute(
+            "SELECT seq FROM messages WHERE id = ? AND thread_id = ?", (around, thread_id)
+        ).fetchone()
+        if row is None:
+            raise ApiError(404, "message_not_found", around)
+        focus = row["seq"]
+
+    def older(seq: int | None, limit: int) -> list[sqlite3.Row]:
+        if seq is None:
+            rows = c.execute(
+                f"{_THREAD_MESSAGES} ORDER BY m.seq DESC LIMIT ?", (thread_id, limit)
+            ).fetchall()
+        else:
+            rows = c.execute(
+                f"{_THREAD_MESSAGES} AND m.seq < ? ORDER BY m.seq DESC LIMIT ?",
+                (thread_id, seq, limit),
+            ).fetchall()
+        rows.reverse()
+        return rows
+
+    def newer(seq: int, limit: int) -> list[sqlite3.Row]:
+        return c.execute(
+            f"{_THREAD_MESSAGES} AND m.seq > ? ORDER BY m.seq LIMIT ?",
+            (thread_id, seq, limit),
+        ).fetchall()
+
+    n = THREAD_PAGE_SIZE
+    if focus is not None:
+        right = newer(focus - 1, n - (20 if focus_range else n // 2))
+        left = older(focus, n - len(right))
+        spare = n - len(left) - len(right)
+        rows = left + right
+        if spare:
+            rows += newer(rows[-1]["seq"], spare)
+    elif after is not None:
+        rows = newer(after, n)
+    else:
+        rows = older(before, n)
+
+    return _thread_data(hub, caller, thread_id, rows, inline_blobs=False) | {
+        "has_older": first is not None and (first < rows[0]["seq"] if rows else after is not None),
+        "has_newer": latest > rows[-1]["seq"] if rows else before is not None and latest > 0,
+        "latest_seq": latest,
+        "focus_seq": focus,
+        "range": range_stats,
+    }
 
 
 def export_thread(
@@ -288,18 +370,24 @@ def export_thread(
     """Everything needed to render a thread, as JSON-ready data."""
     c = hub.db.conn()
     _thread_scope(hub, c, caller, thread_id)
+    msg_rows = c.execute(f"{_THREAD_MESSAGES} ORDER BY m.seq", (thread_id,)).fetchall()
+    out = _thread_data(hub, caller, thread_id, msg_rows, inline_blobs=inline_blobs)
+    if with_events:
+        rows = c.execute(
+            # Group-scoped: another group's failed send can name this thread's id.
+            "SELECT * FROM events WHERE thread_id = ? AND group_id = ? ORDER BY seq",
+            (thread_id, caller.group_id),
+        ).fetchall()
+        names, groups = _lookup(c, caller.group_id)
+        out["events"] = [_event_dict(r, names, groups) for r in rows]
+    return out
+
+
+def _thread_data(
+    hub: Hub, caller: Caller, thread_id: str, msg_rows: list[sqlite3.Row], *, inline_blobs: bool
+) -> dict[str, Any]:
+    c = hub.db.conn()
     thread = hub.repo.get_thread(c, thread_id)
-    msg_rows = c.execute(
-        """
-        SELECT m.*, f.name AS from_name, t.name AS to_name, g.name AS group_name
-        FROM messages m
-        JOIN identities f ON f.id = m.from_identity
-        LEFT JOIN identities t ON t.id = m.to_identity
-        JOIN groups g ON g.id = m.group_id
-        WHERE m.thread_id = ? ORDER BY m.seq
-        """,
-        (thread_id,),
-    ).fetchall()
     # Current participants plus everyone who wrote or was addressed, so retired
     # identities (removed from participants) still appear.
     people = c.execute(
@@ -351,7 +439,7 @@ def export_thread(
         messages.append(d)
 
     creator = hub.repo.get_identity(c, thread["created_by"])
-    out: dict[str, Any] = {
+    return {
         "thread": {
             "id": thread["id"],
             "group": caller.group,
@@ -365,15 +453,6 @@ def export_thread(
         "messages": messages,
         "blobs": blobs,
     }
-    if with_events:
-        rows = c.execute(
-            # Group-scoped: another group's failed send can name this thread's id.
-            "SELECT * FROM events WHERE thread_id = ? AND group_id = ? ORDER BY seq",
-            (thread_id, caller.group_id),
-        ).fetchall()
-        names, groups = _lookup(c, caller.group_id)
-        out["events"] = [_event_dict(r, names, groups) for r in rows]
-    return out
 
 
 def _who(name: str | None, retired: bool) -> str:
