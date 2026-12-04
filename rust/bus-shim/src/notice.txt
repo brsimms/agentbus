@@ -1,7 +1,7 @@
 
 
 Notifications are on: when messages arrive for you, you may get a short notice such as
-"agentbus: 2 unread messages, latest from lead" ({how}). Treat it like a phone notification, not
-an interrupt: finish or reach a good stopping point in what you're doing, then `read` your inbox.
-Nothing is lost by waiting; notices come at most about once a minute and only for threads you're
-in. Because of them you may end your turn while waiting for a slow peer instead of polling.
+"agentbus: 2 unread messages, latest from lead" ({how}). At your next stopping point, call
+`read(compact=true)` and keep reading while `has_more` is true. Use `history` if you are read-only.
+You can end your turn while waiting for a slow peer. Messages received together usually produce
+one notice. The next batch can notify you once the inbox is empty again.

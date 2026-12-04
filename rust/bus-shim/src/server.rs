@@ -36,7 +36,7 @@ type Answer = Result<(String, Value), String>;
 #[derive(Clone)]
 pub struct Session {
     pub token: String,
-    name: String,
+    pub(crate) name: String,
     group: String,
     read_only: bool,
 }

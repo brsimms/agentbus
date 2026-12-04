@@ -1,4 +1,5 @@
 use std::{
+    future::pending,
     process::Stdio,
     sync::{Arc, atomic::Ordering},
     time::Duration,
@@ -21,7 +22,7 @@ use crate::{
 };
 
 const DEBOUNCE: Duration = Duration::from_secs(3);
-const BUSY_RETRY: Duration = Duration::from_secs(5);
+const BUSY_RETRY: Duration = Duration::from_secs(1);
 
 fn last_activity(shim: &Shim) -> Instant {
     shim.last_activity
@@ -76,6 +77,7 @@ pub async fn listen(
 ) {
     let mut attempt: usize = 0;
     let mut last_sent: Option<Instant> = None;
+    let mut notified = false;
     let mut deadline = None;
     let mut senders = Vec::<String>::new();
     loop {
@@ -92,8 +94,10 @@ pub async fn listen(
                 let mut buffer = Vec::new();
                 let mut event = String::new();
                 let mut data = String::new();
+                let mut unread_check = None;
                 loop {
                     tokio::select! {
+                        biased;
                         chunk = tokio::time::timeout(Duration::from_secs(60), response.chunk()) => {
                             let Ok(Ok(Some(chunk))) = chunk else { break; };
                             buffer.extend_from_slice(&chunk);
@@ -109,22 +113,53 @@ pub async fn listen(
                                     if !data.is_empty() { data.push('\n'); }
                                     data.push_str(value.trim_start());
                                 } else if line.is_empty() {
-                                    match event.as_str() {
+                                    let should_check = match event.as_str() {
                                         "error" => return,
-                                        "hello" | "inbox" => {
-                                            if event == "hello" { attempt = 0; }
-                                            else if let Ok(value) = serde_json::from_str::<Value>(&data)
+                                        "hello" => {
+                                            attempt = 0;
+                                            // The disconnected stream may have missed an inbox drain.
+                                            notified = false;
+                                            deadline = None;
+                                            unread_check = None;
+                                            senders.clear();
+                                            true
+                                        }
+                                        "inbox" if !notified => {
+                                            if let Ok(value) = serde_json::from_str::<Value>(&data)
                                                 && let Some(sender) = value["from"].as_str()
                                                 && !senders.iter().any(|name| name == sender)
                                             {
                                                 senders.push(sender.to_owned());
                                             }
-                                            deadline.get_or_insert_with(|| {
-                                                let debounce = Instant::now() + DEBOUNCE;
-                                                last_sent.map_or(debounce, |last| debounce.max(last + shim.config.push_interval))
-                                            });
+                                            true
                                         }
-                                        _ => {}
+                                        "delivery" => {
+                                            if let Ok(value) = serde_json::from_str::<Value>(&data)
+                                                && value["identity"].as_str() == Some(session.name.as_str())
+                                            {
+                                                match value["unread"].as_u64() {
+                                                    Some(0) => {
+                                                        notified = false;
+                                                        deadline = None;
+                                                        unread_check = None;
+                                                        senders.clear();
+                                                        false
+                                                    }
+                                                    // Leased messages are still included in this stream count.
+                                                    Some(unread) => !notified && unread > value["leased"].as_u64().unwrap_or_default(),
+                                                    None => false,
+                                                }
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        _ => false,
+                                    };
+                                    if should_check {
+                                        deadline.get_or_insert_with(|| {
+                                            let debounce = Instant::now() + DEBOUNCE;
+                                            last_sent.map_or(debounce, |last| debounce.max(last + shim.config.push_interval))
+                                        });
                                     }
                                     event.clear();
                                     data.clear();
@@ -132,7 +167,7 @@ pub async fn listen(
                             }
                             buffer.drain(..cursor);
                         }
-                        _ = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+                        _ = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() && unread_check.is_none() => {
                             let seen = last_activity(&shim);
                             if shim.whole_reads.load(Ordering::Relaxed) > 0 {
                                 deadline = Some(Instant::now() + BUSY_RETRY);
@@ -144,7 +179,17 @@ pub async fn listen(
                                 continue;
                             }
                             let req = shim.hub.request(Method::GET, &["v1", "threads"], Some(&session.token)).query(&[("mine", "true")]);
-                            let threads = match Hub::json(req, false).await {
+                            deadline = None;
+                            unread_check = Some((seen, Box::pin(Hub::json(req, false))));
+                        }
+                        result = async {
+                            match unread_check.as_mut() {
+                                Some((_, query)) => query.await,
+                                None => pending().await,
+                            }
+                        } => {
+                            let Some((seen, _)) = unread_check.take() else { continue; };
+                            let threads = match result {
                                 Ok(value) => value,
                                 Err(e) if e.status == Some(StatusCode::UNAUTHORIZED) => return,
                                 Err(_) => {
@@ -152,11 +197,11 @@ pub async fn listen(
                                     continue;
                                 }
                             };
-                            if seen != last_activity(&shim) || shim.whole_reads.load(Ordering::Relaxed) > 0 {
-                                deadline = Some(Instant::now() + DEBOUNCE);
+                            let reading = shim.whole_reads.load(Ordering::Relaxed) > 0;
+                            if seen != last_activity(&shim) || reading {
+                                deadline = Some(Instant::now() + if reading { BUSY_RETRY } else { DEBOUNCE });
                                 continue;
                             }
-                            deadline = None;
                             let counts = threads.as_array().into_iter().flatten().filter_map(|t| t["unread_count"].as_u64().filter(|&n| n > 0));
                             let unread = counts.clone().sum::<u64>();
                             if unread > 0 {
@@ -167,9 +212,13 @@ pub async fn listen(
                                 let text = format!("agentbus: {unread} unread message{plural}{where_}{latest}");
                                 if deliver(&shim, &peer, thread_id.as_deref(), text, unread).await {
                                     last_sent = Some(Instant::now());
+                                    notified = true;
+                                    deadline = None;
                                 }
                             }
-                            senders.clear();
+                            if deadline.is_none() {
+                                senders.clear();
+                            }
                         }
                     }
                 }

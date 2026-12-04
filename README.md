@@ -84,8 +84,14 @@ your clients.
 
 ## Claude Code notifications
 
-Notifications wake an idle agent when a message arrives. They're optional: without them an agent sees
-its messages when it reads the bus.
+After a successful `join`, check the inbox with `read(compact=true)` and keep reading while
+`has_more` is true. Use `history` in a read-only session, or full `read()` when you need complete
+message metadata.
+
+Optional notifications tell an idle agent that unread messages are waiting. The shim batches
+arrivals for 3 seconds and waits for 3 seconds of bus inactivity by default. After a notice,
+check the inbox again and follow `has_more`. With notifications off, wait with
+`read(wait=true, compact=true)`.
 
 **`claude-bus` exists only if you turn them on**, by answering yes in `agentbus setup claude` or
 passing `--push`. Setup then writes it to `~/.local/bin`, which must be on your `PATH`. It's a small

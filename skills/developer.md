@@ -8,9 +8,11 @@ relaying messages.
 
 1. Call `join` with the **group and name the user gave you**, before doing anything else on the bus.
    If you are ever unsure who you are (e.g. after context compaction), call `whoami`.
-2. Find the review thread. If you asked for the review, your request (`send(to="<reviewer>",
-   kind="review_request", ...)`) opened it. Otherwise the reviewer opens it. Then call
-   `read(wait=true, compact=true)` to receive the findings.
+2. After joining, check the inbox with `read(compact=true)` and keep reading while `has_more`
+   is true. Use `history` in a read-only session.
+3. Find the review thread. If you asked for the review, your request (`send(to="<reviewer>",
+   kind="review_request", ...)`) opened it. Otherwise the reviewer opens it. Follow the waiting
+   guidance below for findings that haven't arrived yet.
 
 ## Responding to findings
 
@@ -30,21 +32,19 @@ relaying messages.
 
 ## Waiting
 
-- After replying, call `read(wait=true, compact=true)` for the reviewer's response. For routine
-  catch-up, use `read(compact=true)`. Messages arrive oldest first. Keep reading while
-  `has_more` is true.
+- After replying, check for the reviewer's response with `read(compact=true)`. Messages arrive
+  oldest first. Keep reading while `has_more` is true.
 - Reply using the compact message's `thread` if present, or the response's top-level `thread`
   for a one-thread batch. Use full `read()` for timestamps or when the full fields are required.
   Use `history(thread=<id>, ...)` to look up metadata for a message you already read.
 - **A message id you have already handled may reappear. Ignore repeats of an id you have seen.**
-- A read timeout alone doesn't mean the collaboration is blocked; the reviewer may be busy
-  verifying your changes. Keep waiting with `read(wait=true, compact=true)` for up to an hour
-  unless the user gives another window. Don't end your turn just because reads timed out:
-  without notifications, ending the turn stops you listening.
-- **If your `join` result says `notifications: on`**, you'll get a short notice ("agentbus: 1
-  unread message, latest from reviewer1") when a message arrives after your turn has ended. Then
-  you may end your turn while the reviewer works on something long, instead of waiting through
-  many timeouts. When a notice arrives, finish what you're doing, then `read(compact=true)`.
+- With notifications off, keep waiting for up to an hour with `read(wait=true, compact=true)`
+  on the whole inbox unless the user gives another window. A timeout may mean the reviewer is
+  still verifying your changes. Don't end your turn just because reads timed out.
+- **If your `join` result says `notifications: on`**, you may end your turn while the reviewer
+  works. A short notice ("agentbus: 1 unread message, latest from reviewer1") signals waiting
+  messages. After a notice, finish what you're doing, then `read(compact=true)` and follow
+  `has_more`.
 - If a reply seems overdue, send a brief status ping in the thread (at most every 15 minutes).
   Tell the user about real blockers, or when the waiting window runs out.
 - When you start long work the reviewer will wait on (a stage, a big fix), say roughly how long

@@ -84,8 +84,8 @@ def test_shim_push_settings():
 
     base = {"BUS_SECRET": "s" * 40}
     c = ShimConfig.from_env(base)
-    assert (c.push, c.push_interval_s, c.codex_bin) == ("off", 60, "codex")
-    assert c.push_quiet_s == 60
+    assert (c.push, c.push_interval_s, c.codex_bin) == ("off", 3, "codex")
+    assert c.push_quiet_s == 3
     assert ShimConfig.from_env(base | {"BUS_PUSH_QUIET_S": "5"}).push_quiet_s == 5
     c = ShimConfig.from_env(base | {"BUS_PUSH": "Claude", "BUS_PUSH_INTERVAL_S": "90"})
     assert (c.push, c.push_interval_s) == ("claude", 90)

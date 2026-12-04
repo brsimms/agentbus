@@ -4,11 +4,10 @@ Push is optional (`BUS_PUSH=off|claude|codex`, default off). Everything works wi
 notice only nudges an agent whose turn has ended to `read` again. The inbox, leases and acks stay
 authoritative: a notice carries no message content and is never acked.
 
-- `InboxListener` follows the session's live stream (`/v1/stream`) and hands each `inbox` hint
-  (a message for this identity) to the `Notifier`.
-- `Notifier` aggregates hints into at most one notice per `interval_s` (default 60 s), checks
-  the real unread count just before sending, and drops the notice if everything has been read
-  or a `read` is already in progress.
+- `InboxListener` follows the session's stream for `inbox` hints and the agent's
+  own `delivery` counts. A reconnect rechecks the inbox.
+- `Notifier` batches hints and checks the real unread count before sending. A successful notice
+  covers the current unread batch. A drained inbox starts a new batch.
 - Delivery: Claude Code gets a `notifications/claude/channel` event (only shown if the session
   was started with channels enabled); Codex gets `codex queue --thread <its session id>`.
 - `ClientStdin` adapts the MCP handshake: with Claude push it refuses `server/discover`, so
@@ -27,15 +26,13 @@ from typing import Any
 import httpx
 
 from agentbus.shim.client import HubClient, HubError, HubUnavailable
+from agentbus.shim.config import DEFAULT_PUSH_QUIET_S
 
 log = logging.getLogger("agentbus.shim")
 
 PUSH_MODES = ("off", "claude", "codex")
 DEBOUNCE_S = 3.0  # let a burst of messages land before the first notice
-BUSY_RETRY_S = 5.0  # a read is in progress: look again shortly
-# An agent that used the bus this recently is active and will see its messages itself; a
-# notice now would reach it late (e.g. Codex holds it until the turn ends) and be stale.
-QUIET_S = 60.0
+BUSY_RETRY_S = 1.0  # a read is in progress: look again shortly
 CODEX_QUEUE_TIMEOUT_S = 30.0
 RECONNECT_DELAYS_S = (1, 2, 5, 10, 30)
 
@@ -60,7 +57,7 @@ class Notifier:
         reads_in_progress: Callable[[], int],
         token: str | None = None,
         last_activity: Callable[[], float | None] = lambda: None,
-        quiet_s: float = QUIET_S,
+        quiet_s: float = DEFAULT_PUSH_QUIET_S,
         debounce_s: float = DEBOUNCE_S,
         busy_retry_s: float = BUSY_RETRY_S,
     ) -> None:
@@ -78,8 +75,9 @@ class Notifier:
         self._senders: list[str] = []  # since the last notice, in arrival order
         self._last_sent: float | None = None
         self._timer: asyncio.Task | None = None
-        # Set by every hint/check; cleared when a notice's content is settled. If it's set again
-        # while that notice is still being delivered, a follow-up is scheduled.
+        # An empty-inbox event can race a check or delivery from the previous batch.
+        self._batch = 0
+        self._notified = False
         self._dirty = False
         self.sent: list[str] = []  # for tests and logs
 
@@ -94,17 +92,30 @@ class Notifier:
 
     def hint(self, event: dict[str, Any]) -> None:
         """A message for this identity was committed (an `inbox` stream event)."""
+        if self._notified:
+            return
         sender = event.get("from")
         if isinstance(sender, str) and sender not in self._senders:
             self._senders.append(sender)
         self._dirty = True
         self._schedule()
 
+    def update_unread(self, unread: int, leased: int) -> None:
+        """Rearm only when fully drained, and check messages that became available."""
+        if unread == 0:
+            self._batch += 1
+            self._notified = False
+            self._dirty = False
+            self._senders.clear()
+        elif unread > leased:
+            self.hint({})
+
     def check(self) -> None:
-        """Look for unread messages without a new hint (on connecting to the stream: messages
-        may be waiting from before, or have arrived while it was down)."""
-        self._dirty = True
-        self._schedule()
+        """A stream connection can have missed a drain or messages queued before join."""
+        self._batch += 1
+        self._notified = False
+        self._senders.clear()
+        self.hint({})
 
     def _schedule(self, delay: float | None = None) -> None:
         if self._timer is not None and not self._timer.done():
@@ -128,12 +139,11 @@ class Notifier:
             if self._timer is asyncio.current_task():
                 self._timer = None
                 if self._dirty:
-                    # Hints arrived after this notice's content was settled (or the check
-                    # failed): schedule a follow-up, still rate-limited by the interval.
+                    # A new batch, a hint not covered by the snapshot, or a failed check.
                     self._schedule()
 
     async def _fire(self) -> None:
-        if not self._current():
+        if not self._current() or not self._dirty or self._notified:
             self._dirty = False
             return
         if self.reads_in_progress() > 0:
@@ -158,22 +168,25 @@ class Notifier:
         self._dirty = False
         senders, self._senders = self._senders, []
         activity_before = self.last_activity()
+        batch = self._batch
         try:
             threads = await self.hub.request("GET", "/v1/threads", params={"mine": "true"})
         except HubError as e:
             if e.status == 401:  # the session is gone; a new join brings a new notifier
                 return
-            self._retry_later(senders, e)
+            if batch == self._batch:
+                self._retry_later(senders, e)
             return
         except HubUnavailable as e:
-            self._retry_later(senders, e)
+            if batch == self._batch:
+                self._retry_later(senders, e)
             return
         unread_threads = [t for t in threads if t.get("unread_count")]
         unread = sum(t["unread_count"] for t in unread_threads)
         if unread == 0:
             return  # already read: no notice
-        if not self._current():
-            return  # the session changed while we were checking
+        if not self._current() or batch != self._batch:
+            return
         if self.last_activity() != activity_before or self.reads_in_progress() > 0:
             # The agent became active (maybe reading these very messages) while we checked:
             # the snapshot may be stale. Defer again, keeping the senders for the next notice.
@@ -185,6 +198,10 @@ class Notifier:
         text = notice_text(unread, len(unread_threads), senders)
         await self.deliver(text, {"unread": str(unread)})
         self._last_sent = asyncio.get_running_loop().time()
+        if batch == self._batch:
+            self._notified = True
+            self._dirty = False
+            self._senders.clear()
         self.sent.append(text)
         log.info("push: notice sent", extra={"unread": unread})
 
@@ -205,10 +222,11 @@ class Notifier:
 class InboxListener:
     """Follows `/v1/stream` for one session and feeds `inbox` hints to the notifier."""
 
-    def __init__(self, hub: HubClient, notifier: Notifier, token: str) -> None:
+    def __init__(self, hub: HubClient, notifier: Notifier, token: str, name: str) -> None:
         self.hub = hub
         self.notifier = notifier
         self.token = token  # the session this listener belongs to; stops when it's replaced
+        self.name = name
         self.connected = asyncio.Event()  # for tests
 
     async def run(self) -> None:
@@ -225,6 +243,10 @@ class InboxListener:
                         self.notifier.check()
                     elif event == "inbox":
                         self.notifier.hint(data)
+                    elif event == "delivery" and data.get("identity") == self.name:
+                        unread, leased = data.get("unread"), data.get("leased")
+                        if isinstance(unread, int) and isinstance(leased, int):
+                            self.notifier.update_unread(unread, leased)
                     elif event == "error":
                         # The hub ended the session (revoked, replaced elsewhere, expired...).
                         # The local token hasn't changed, so stop this session's notifier

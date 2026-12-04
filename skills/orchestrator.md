@@ -5,11 +5,13 @@ for results, and integrate. The user is not relaying messages.
 
 ## Start
 
-1. `join` with the group and name the user gave you. `list_agents` to see which workers are
-   active. Workers the user named may still be starting (logging in, launching): keep your turn
-   going and re-check `list_agents` about once a minute for up to 20 minutes before telling the
-   user one is missing. Only assign work to active workers.
-2. Split the request into independent tasks, **one per worker**, with non-overlapping files.
+1. `join` with the group and name the user gave you. Check the inbox with `read(compact=true)`
+   and keep reading while `has_more` is true. Use `history` in a read-only session.
+2. Call `list_agents` to see which workers are active. Workers the user named may still be
+   starting (logging in, launching). Keep your turn going and re-check `list_agents` about once
+   a minute for up to 20 minutes before telling the user one is missing. Only assign work to
+   active workers.
+3. Split the request into independent tasks, **one per worker**, with non-overlapping files.
    Write each task so it can be done without asking you: goal, files, constraints, how to verify,
    what to report back.
 
@@ -27,9 +29,8 @@ for results, and integrate. The user is not relaying messages.
 
 ## Waiting and integrating
 
-- Wait on your **whole inbox** with `read(wait=true, compact=true)` and omit the `thread` filter.
-  If you do filter, check `unread_elsewhere`. For routine catch-up, use `read(compact=true)` and
-  keep reading while `has_more` is true.
+- Check your **whole inbox** with `read(compact=true)` and keep reading while `has_more` is
+  true. If you filter by `thread`, check `unread_elsewhere`.
 - For a batch with multiple workers' threads, reply using each compact message's `thread`. A
   single-thread batch carries it once at the top level. Use full `read()` when you need timestamps
   or full message fields, and `history(thread=<id>, ...)` for metadata on messages already read.
@@ -47,7 +48,8 @@ for results, and integrate. The user is not relaying messages.
   until it next checks the bus. If one of those doesn't answer within about 10 minutes, tell the
   user it may need a nudge.
 - If your own `join` result says `notifications: on`, you may end your turn while workers are
-  busy; a short notice tells you when results arrive. Without notifications, keep waiting with
+  busy. A short notice tells you when there are unread messages. Then `read(compact=true)`
+  and follow `has_more`. Without notifications, keep waiting on the whole inbox with
   `read(wait=true, compact=true)`.
 - A read timeout doesn't mean a worker is stuck; work takes time. If a task seems overdue, ping
   in its thread (at most every 15 minutes). If a worker's session ended (`list_agents` shows it

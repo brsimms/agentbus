@@ -380,25 +380,28 @@ walking directory descriptors from `/` with `O_NOFOLLOW`. Files are created excl
 
 ### Notifications (`shim/wake.py`)
 
-Optional (`BUS_PUSH=off|claude|codex`); with it off, none of this runs and the protocol is unchanged.
-A notice is a **hint**: a count and senders, with no content and no instruction. The inbox stays
-authoritative, and nothing confirms that a notice was shown.
+Notifications are optional (`BUS_PUSH=off|claude|codex`). The inbox is the source of truth. A
+notice is a hint with counts and sender names. The notifier counts a successful handoff to the
+transport as a sent notice. The client controls display timing. Agents check the inbox after a
+successful `join` and drain `has_more` after a notice. Read-only sessions use `history`. With
+`BUS_PUSH=off`, agents can wait for replies with `read(wait=true, compact=true)`.
 
 - **InboxListener** follows the session's stream and passes hints to a per-session **Notifier**. It
-  also checks on every `hello`, so messages waiting at join are announced.
-- **Pacing:** the first hint starts a 3 s timer, and later notices come at most once per
-  `BUS_PUSH_INTERVAL_S`. Just before sending, it checks the real unread count and drops the notice if
-  it's zero.
-- **Quiet agents only:** while the agent is using the bus, notices are deferred, never dropped. An
-  active agent sees its messages itself, and Codex can't retract a queued notice, so an early one
-  would wake the agent to an empty inbox.
+  checks unread messages on each `hello`, including the first connection and reconnects.
+- **Pacing** starts with a 3-second batch window. The notifier also waits for
+  `BUS_PUSH_QUIET_S` since the latest bus tool call and at least `BUS_PUSH_INTERVAL_S` since the
+  last notice. Both settings default to 3 seconds. A whole-inbox read defers notification
+  because the read can deliver the messages itself.
+- Before sending, the notifier checks the unread count. A successful send suppresses further
+  notices for the backlog until the inbox is empty. Reconnecting rechecks unread messages and
+  can send a notice again.
 - The Notifier is bound to its session's token and goes silent when the session changes.
 - **Claude Code** gets a channel event. It doesn't register channels on protocol 2026-07-28, so
   `ClientStdin` refuses `server/discover` and Claude Code falls back to `initialize`. The
   `claude-bus` launcher sets the flag and `BUS_PUSH`, so push is on exactly for sessions that can
   receive it. It also turns off agent view, because a backgrounded session loses both.
 - **Codex** gets `codex queue`, aimed at the thread id from the agent's successful `join`, so a
-  subagent's calls can't redirect it.
+  subagent's calls can't redirect it. A busy session receives the notice after its turn ends.
 
 What clients actually do, and how to check it again, is in [client behavior](client-behavior.md).
 

@@ -4,6 +4,7 @@ import hashlib
 import json
 import socket
 import threading
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from queue import Queue
@@ -12,6 +13,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from tests.shim import test_shim_process as process
+from tests.shim.test_push_process import notices
 
 HEALTH = {"read_hard_cap_s": 540, "delivery_lease_s": 60}
 JOINED = {
@@ -32,7 +34,7 @@ BLOB_META = {
 
 
 @contextmanager
-def hub_server(route):
+def hub_server(route, *, stream=None):
     """Send JSON, raw bytes, or a truncated response when the body length is overridden."""
 
     class Handler(BaseHTTPRequestHandler):
@@ -42,6 +44,12 @@ def hub_server(route):
         def handle_request(self):
             path = urlsplit(self.path).path
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            if (self.command, path) == ("GET", "/v1/stream") and stream is not None:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                stream(self.wfile)
+                return
             if (self.command, path) == ("GET", "/v1/health"):
                 status, data, length = 200, HEALTH, None
             elif (self.command, path) == ("POST", "/v1/join"):
@@ -383,3 +391,111 @@ def test_compact_delivery_waits_for_stdout_flush(shim_binary, monkeypatch, actio
             ]
             assert settlements.get(timeout=5) == ("POST", "ack", "Bearer stub-session-token")
     assert settlements.empty()
+
+
+@pytest.fixture
+def scripted_sse():
+    connections = Queue()
+
+    def stream(output):
+        events = Queue()
+        connections.put(events)
+        for frame in iter(lambda: events.get(timeout=15), None):
+            name, data = frame
+            output.write(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode())
+            output.flush()
+
+    return stream, connections
+
+
+def test_rust_push_rearms_on_own_drain_and_reconnect(rust_shim, scripted_sse):
+    """Exercise real stdio against a controlled SSE stream and unread snapshot."""
+    stream, connections = scripted_sse
+    checks = Queue()
+    unread = 0
+
+    def route(method, path, _headers, _body):
+        assert (method, path) == ("GET", "/v1/threads")
+        snapshot = unread
+        checks.put(snapshot)
+        return 200, [{"unread_count": snapshot}], None
+
+    def deliver(events, identity, total, leased=0):
+        events.put(("delivery", {"identity": identity, "unread": total, "leased": leased}))
+
+    with hub_server(route, stream=stream) as url, joined_shim(url, BUS_PUSH="claude") as shim:
+        events = connections.get(timeout=5)
+        try:
+            events.put(("hello", {}))
+            assert checks.get(timeout=7) == 0
+            assert notices(shim) == []
+
+            start = time.monotonic()
+            unread = 1
+            deliver(events, "developer", unread)  # a membership can change unread, without inbox
+            process.wait_for(lambda: len(notices(shim)) == 1, timeout=7)
+            assert time.monotonic() - start >= 2.8
+            assert notices(shim)[0]["params"] == {
+                "content": "agentbus: 1 unread message",
+                "meta": {"unread": "1"},
+            }
+
+            # An unrelated identity draining must not rearm our still-unread burst.
+            deliver(events, "other", 0)
+            unread = 2
+            events.put(("inbox", {"from": "lead", "body": "private payload"}))
+            deadline = time.monotonic() + 3.3
+            while time.monotonic() < deadline:
+                assert len(notices(shim)) == 1
+                time.sleep(0.05)
+
+            unread = 0
+            deliver(events, "developer", 0)
+            unread = 1
+            deliver(events, "developer", 1)
+            events.put(("inbox", {"from": "helper"}))
+            process.wait_for(lambda: len(notices(shim)) == 2, timeout=7)
+            assert notices(shim)[1]["params"]["content"] == (
+                "agentbus: 1 unread message, latest from helper"
+            )
+
+            events.put(None)
+            events = connections.get(timeout=5)
+            events.put(("hello", {}))
+            process.wait_for(lambda: len(notices(shim)) == 3, timeout=7)
+            assert notices(shim)[2]["params"]["content"] == "agentbus: 1 unread message"
+            assert "private payload" not in json.dumps(notices(shim))
+        finally:
+            events.put(None)
+
+
+def test_rust_push_supersedes_an_in_flight_check_on_drain(rust_shim, scripted_sse):
+    stream, connections = scripted_sse
+    checks = Queue()
+    release_old_check = threading.Event()
+    first_started = threading.Event()
+
+    def route(method, path, _headers, _body):
+        assert (method, path) == ("GET", "/v1/threads")
+        is_old = not first_started.is_set()
+        first_started.set()
+        checks.put(is_old)
+        if is_old:
+            assert release_old_check.wait(timeout=12)
+        return 200, [{"unread_count": 1}], None
+
+    with hub_server(route, stream=stream) as url, joined_shim(url, BUS_PUSH="claude") as shim:
+        events = connections.get(timeout=5)
+        try:
+            events.put(("hello", {}))
+            assert checks.get(timeout=7) is True
+            events.put(("delivery", {"identity": "developer", "unread": 0, "leased": 0}))
+            events.put(("inbox", {"from": "next-peer"}))
+            assert checks.get(timeout=7) is False
+            process.wait_for(lambda: len(notices(shim)) == 1, timeout=5)
+            assert notices(shim)[0]["params"]["content"] == (
+                "agentbus: 1 unread message, latest from next-peer"
+            )
+        finally:
+            release_old_check.set()
+            events.put(None)

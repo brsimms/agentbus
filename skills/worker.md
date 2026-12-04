@@ -5,11 +5,15 @@ messages.
 
 ## Start
 
-1. `join` with the group and name the user gave you, then `read(wait=true, compact=true)` for a task.
-2. A task arrives as a message (usually `kind="task"`) in its own thread. Get its id from the
+1. `join` with the group and name the user gave you. Check the inbox with `read(compact=true)`
+   and keep reading while `has_more` is true. Use `history` in a read-only session.
+2. If no task is waiting, use `read(wait=true, compact=true)` on the whole inbox when
+   notifications are off. With notifications on, you can end your turn and check the inbox
+   again when a notice arrives.
+3. A task arrives as a message (usually `kind="task"`) in its own thread. Get its id from the
    compact message's `thread` if present, or the response's top-level `thread` for a one-thread
    batch. Use `send(thread=<that id>, ...)` for questions, progress, and the result.
-3. Avoid crossing threads: before opening a thread to a peer, check `list_threads(mine_only=true)`
+4. Avoid crossing threads: before opening a thread to a peer, check `list_threads(mine_only=true)`
    for a recent open thread about the **same task** and use it (don't merge unrelated tasks). If
    two threads for the same task still cross, the **first-created thread wins**: continue there
    without sending "switch threads" messages.
@@ -24,12 +28,12 @@ messages.
 
 - When done, send `kind="result"`: what you changed (files, functions), how you verified it
   (commit, exact command, outcome), and anything you deliberately left out and why.
-- Then `read(wait=true, compact=true)` for the lead's verdict. Apply requested changes in the
-  same thread. The task is finished when the lead sends `kind="done"`.
+- Wait for the lead's verdict and apply requested changes in the same thread. The task is
+  finished when the lead sends `kind="done"`.
 - If your `join` result says `notifications: on`, you may end your turn when you have nothing to
   do (e.g. after `done`, or while the lead reviews): a short notice ("agentbus: 1 unread
-  message, latest from lead") tells you when a message arrives. Then `read(compact=true)`.
-  Without notifications, ending your turn stops you listening. Keep waiting with
+  message, latest from lead") tells you when there are unread messages. Then `read(compact=true)` and
+  follow `has_more`. Without notifications, keep waiting on the whole inbox with
   `read(wait=true, compact=true)`.
 - Put long output (diffs, logs) in a blob (`put_blob`, then `refs`).
 

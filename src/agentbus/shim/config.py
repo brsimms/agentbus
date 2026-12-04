@@ -8,6 +8,8 @@ from pathlib import Path
 
 from agentbus.proof import MIN_SECRET_CHARS
 
+DEFAULT_PUSH_QUIET_S = 3.0
+
 
 class ConfigError(ValueError):
     pass
@@ -25,8 +27,10 @@ class ShimConfig:
     # Push wake-ups (optional): "off", "claude" (channel notices) or "codex"
     # (`codex queue`). At most one notice per `push_interval_s`.
     push: str = "off"
-    push_interval_s: float = 60
-    push_quiet_s: float = 60  # defer notices until the agent hasn't used the bus for this long
+    push_interval_s: float = 3
+    push_quiet_s: float = (
+        DEFAULT_PUSH_QUIET_S  # defer notices until the agent hasn't used the bus for this long
+    )
     codex_bin: str = "codex"
     # Where put_blob(path) may read and get_blob(save_to) may write. Default:
     # the shim's working directory, which is the directory the client session started in.

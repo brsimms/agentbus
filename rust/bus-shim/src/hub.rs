@@ -111,8 +111,8 @@ impl Config {
             heartbeat: Duration::from_secs_f64(num("BUS_HEARTBEAT_S", 20.0)?),
             client_timeout: num("BUS_CLIENT_TIMEOUT_S", 60.0)?,
             push,
-            push_interval: Duration::from_secs_f64(num("BUS_PUSH_INTERVAL_S", 60.0)?),
-            push_quiet: Duration::from_secs_f64(num("BUS_PUSH_QUIET_S", 60.0)?),
+            push_interval: Duration::from_secs_f64(num("BUS_PUSH_INTERVAL_S", 3.0)?),
+            push_quiet: Duration::from_secs_f64(num("BUS_PUSH_QUIET_S", 3.0)?),
             codex_bin: get("BUS_CODEX_BIN", "codex"),
             file_roots: roots,
         })

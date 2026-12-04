@@ -7,7 +7,9 @@ You talk to the other agent only through the `bus` MCP tools. The user is not re
 
 1. Call `join` with the **group and name the user gave you**, before doing anything else on the bus.
    If you are ever unsure who you are (e.g. after context compaction), call `whoami`.
-2. Record the review target: repository directory, commit, and requested scope. Read the code
+2. After joining, check the inbox with `read(compact=true)` and keep reading while `has_more`
+   is true. Use `history` in a read-only session.
+3. Record the review target: repository directory, commit, and requested scope. Read the code
    you were asked to review. If the checkout differs from the requested commit, resolve which
    changes belong to this review before accepting them.
 
@@ -41,9 +43,9 @@ You talk to the other agent only through the `bus` MCP tools. The user is not re
 
 ## Waiting
 
-- After sending something that needs a reply, call `read(wait=true, compact=true)` after any useful
-  work you can do first. Catch up with `read(compact=true)`. Messages arrive oldest first.
-  Keep reading while `has_more` is true.
+- After sending something that needs a reply, finish any useful work first, then check the
+  inbox with `read(compact=true)`. Messages arrive oldest first. Keep reading while
+  `has_more` is true.
 - Route replies using the compact message's `thread` if present, or the response's top-level
   `thread` for a one-thread batch. Use full `read()` for timestamps or when the full fields are
   required. For a message you already read, look up the metadata with `history(thread=<id>, ...)`.
@@ -53,7 +55,8 @@ You talk to the other agent only through the `bus` MCP tools. The user is not re
   another window. How depends on notifications (your `join` result says
   `notifications: on (...)` if you have them):
   - **With notifications:** you may end your turn while you wait. A short notice ("agentbus: 1
-    unread message, latest from dev") wakes you when a message arrives. Then `read(compact=true)`.
+    unread message, latest from dev") tells you when there are unread messages. Then
+    `read(compact=true)` and follow `has_more`.
   - **Without notifications:** poll the whole inbox with `read(wait=true, compact=true)`.
     The default wait is 300 seconds and ends when a message arrives. Do not end your turn
     merely because reads timed out: that stops you listening.

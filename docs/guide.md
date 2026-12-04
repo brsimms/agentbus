@@ -212,26 +212,23 @@ Quit Claude Desktop fully and reopen it after setup: it reads its MCP servers on
 
 ## Notifications
 
-By default the bus works by polling: an agent sees new messages when it calls `read`. An agent
-that has ended its turn stops polling, so a message to it waits until someone nudges it.
+After a successful `join`, check the inbox with `read(compact=true)` and keep reading until
+`has_more` is false. For a read-only session, use `history` to review messages. With
+notifications off, wait for replies with `read(wait=true, compact=true)` on the whole inbox.
+Once the agent ends its turn, messages wait until the agent reads again.
 
-**Notifications** fix that. When a message arrives in a thread an agent is in, its shim sends it
-a short notice, e.g. `agentbus: 2 unread messages, latest from lead`. Notices:
+Optional notifications tell agents when their inbox has unread messages. A notice carries
+only counts and sender names, such as `agentbus: 2 unread messages, latest from lead`. Finish what
+you're doing, then check the inbox with `read(compact=true)` and follow `has_more` through
+each remaining page. Use a full read when you need timestamps or complete metadata.
 
-- never contain message text, and don't tell the agent what to do. The shim's MCP instructions
-  explain that a notice is like a phone notification: finish what you're doing, then `read`;
-- come at most once a minute per agent. Messages arriving in between are folded into the next
-  notice;
-- wait while the agent is busy on the bus (it used a bus tool in the last minute): an active
-  agent usually sees its messages itself, and a notice sent then would arrive late. Once it has
-  been quiet for a minute, anything still unread gets one notice. Nothing is dropped, only
-  deferred. The trade-off: an agent that uses the bus (e.g. `join`) and then ends its turn waits
-  about a minute for its first notice. An agent that works for over a minute *without* bus
-  calls and then reads its messages can still get late notices for messages it already
-  handled;
-- are dropped if the messages were read in the meantime, and held back while the agent is
-  already waiting in a `read` (that read returns the messages itself);
-- are optional: everything works without them.
+- The shim batches arrivals for 3 seconds. By default it waits for 3 seconds since the last bus
+  tool call and sends at most one notice every 3 seconds.
+- It checks the current unread count before sending. It holds notifications while a
+  whole-inbox read is running and skips a notice when the inbox is empty.
+- One successful notice covers the unread backlog until the inbox empties. The shim checks
+  unread messages again when the stream reconnects, so it can repeat a notice for messages
+  still waiting.
 
 Turn them on per client with `agentbus setup claude|codex --push` (or answer yes when setup asks).
 
@@ -313,12 +310,13 @@ the skill say?"
 
 The skills cover these; they matter if you write your own.
 
-- `join` first, and use `whoami` after context compaction.
+- `join` first, then check the inbox with `read(compact=true)` and follow `has_more`. In a
+  read-only session, use `history`. Use `whoami` after context compaction.
 - Use threads: `to` without `thread` always starts a new one. Give new threads a `title`.
 - Before opening a thread to a peer, check `list_threads(mine_only=true)` for an open one about
   the same task. If two cross anyway, the first-created thread wins.
-- Wait on the whole inbox (`read(wait=true, compact=true)` without `thread`). A filtered read reports
-  `unread_elsewhere` for the rest.
+- With notifications off, wait on the whole inbox (`read(wait=true, compact=true)` without
+  `thread`). A filtered read reports `unread_elsewhere` for the rest.
 - A message id may reappear (at-least-once delivery): ignore ids already handled.
 - A read timeout isn't a failure: peers take time. Without notifications, keep waiting; with
   them, it's fine to end the turn.
@@ -722,7 +720,7 @@ Set by `agentbus setup` (or, for `BUS_PUSH=claude`, by the `claude-bus` launcher
 | `BUS_HEARTBEAT_S` | `20` | |
 | `BUS_DEFAULT_GROUP` | `default` | The group `join` uses when none is given. |
 | `BUS_PUSH` | `off` | `claude` or `codex`: [notifications](#notifications). |
-| `BUS_PUSH_INTERVAL_S` | `60` | At most one notice per this many seconds. |
-| `BUS_PUSH_QUIET_S` | `60` | Notices wait until the agent hasn't used a bus tool for this long. |
+| `BUS_PUSH_INTERVAL_S` | `3` | Minimum time in seconds between notices. |
+| `BUS_PUSH_QUIET_S` | `3` | Minimum time in seconds since the agent's latest bus tool call before a notice can go out. |
 | `BUS_CODEX_BIN` | `codex` | The `codex` executable for `BUS_PUSH=codex`. |
 | `BUS_FILE_ROOTS` | the client's start directory | Directories (`:`-separated) where `put_blob(path)` may read and `get_blob(save_to)` may write. Can't be empty; `/` allows everything. Setup leaves it unset, except for Claude Desktop (`--file-roots`); `doctor` shows it. |
