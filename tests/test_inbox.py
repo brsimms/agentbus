@@ -1,6 +1,7 @@
 """Inbox, lease, ack, cancel, expiry, out-of-order recovery, and reads from read-only sessions."""
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
@@ -346,6 +347,31 @@ async def test_concurrent_reads_never_lease_a_message_twice(client, hub: Hub, de
     assert not errors, errors
     assert len(leased) == len(set(leased)) == 60
     assert sum(1 for v in per_reader.values() if v) >= 2, per_reader  # they really competed
+
+
+async def test_concurrent_global_and_filtered_reads_share_only_the_recipient_lease(
+    client, hub, dev, rev
+):
+    thread = await thread_with(client, dev, rev, 2)
+    watcher = await join(client, "watcher", secret=SECRET_C)
+    response = await client.post(f"/v1/threads/{thread}/participants", headers=bearer(watcher))
+    assert response.status_code == 200, response.text
+    reviewer, observer = authenticate(hub, rev), authenticate(hub, watcher)
+    start = threading.Barrier(3)
+
+    def take_one(caller, scope):
+        start.wait(timeout=10)
+        return reading.read_inbox(hub, caller, thread_id=scope, limit=1)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        global_read = pool.submit(take_one, reviewer, None)
+        filtered_read = pool.submit(take_one, reviewer, thread)
+        watcher_read = pool.submit(take_one, observer, thread)
+        reviewer_messages = bodies(global_read.result(timeout=10)) + bodies(
+            filtered_read.result(timeout=10)
+        )
+        assert sorted(reviewer_messages) == ["m1", "m2"]
+        assert bodies(watcher_read.result(timeout=10)) == ["m1"]
 
 
 # a session made read-only after leasing

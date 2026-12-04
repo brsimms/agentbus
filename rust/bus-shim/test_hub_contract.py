@@ -1,0 +1,248 @@
+"""Exercise the process boundary with repeatable hub failures and file-system races."""
+
+import hashlib
+import json
+import socket
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from queue import Queue
+from urllib.parse import urlsplit
+
+import pytest
+
+from tests.shim import test_shim_process as process
+
+HEALTH = {"read_hard_cap_s": 540, "delivery_lease_s": 60}
+JOINED = {
+    "group": "default",
+    "name": "developer",
+    "active_peers": [],
+    "session_token": "stub-session-token",
+    "read_only": False,
+}
+BLOB = b"binary\x00\x01"
+BLOB_ID = "b_scripted"
+BLOB_URL = f"/v1/blobs/{BLOB_ID}"
+BLOB_META = {
+    "mime": "application/octet-stream",
+    "size": len(BLOB),
+    "sha256": hashlib.sha256(BLOB).hexdigest(),
+}
+
+
+@contextmanager
+def hub_server(route):
+    """Send JSON, raw bytes, or a truncated response when the body length is overridden."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def handle_request(self):
+            path = urlsplit(self.path).path
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            if (self.command, path) == ("GET", "/v1/health"):
+                status, data, length = 200, HEALTH, None
+            elif (self.command, path) == ("POST", "/v1/join"):
+                status, data, length = 200, JOINED, None
+            elif (self.command, path) == ("POST", "/v1/sessions/end"):
+                status, data, length = 200, {"ok": True}, None
+            else:
+                status, data, length = route(self.command, path, self.headers, body)
+            if isinstance(data, bytes):
+                content, mime = data, "application/octet-stream"
+            else:
+                content, mime = json.dumps(data).encode(), "application/json"
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(length if length is not None else len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+            if length is not None:
+                self.connection.shutdown(socket.SHUT_WR)
+
+        do_GET = do_POST = handle_request
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+@contextmanager
+def joined_shim(url, **env):
+    shim = process.RawShim(process.shim_env(url, **env))
+    try:
+        shim.initialize()
+        shim.call("join", name="developer")
+        yield shim
+    finally:
+        shim.proc.stdin.close()
+        assert shim.finish()[0] == 0
+
+
+def result(shim, name, **arguments):
+    return shim.request("tools/call", {"name": name, "arguments": arguments})["result"]
+
+
+@pytest.mark.parametrize("failure", ["busy", "truncated", "forbidden"])
+def test_send_retry_contract(shim_binary, failure):
+    received = Queue()
+
+    def route(method, path, headers, body):
+        if (method, path) != ("POST", "/v1/messages"):
+            return 404, {"error": "unexpected_request"}, None
+        received.put((headers["Idempotency-Key"], headers["Authorization"], json.loads(body)))
+        if received.qsize() == 1:
+            if failure == "busy":
+                return 503, {"error": "busy"}, None
+            if failure == "truncated":
+                return 200, b'{"message_id":', 128
+            return 403, {"error": "read_only"}, None
+        return 200, {"message_id": "m_scripted", "thread": "t_scripted", "seq": 8}, None
+
+    with hub_server(route) as url, joined_shim(url) as shim:
+        answer = result(shim, "send", to="reviewer", body="one logical send")
+        if failure == "forbidden":
+            assert answer["isError"] and "read_only" in answer["content"][0]["text"]
+            assert received.qsize() == 1
+        else:
+            assert not answer.get("isError"), answer
+            assert answer["structuredContent"] == {
+                "message_id": "m_scripted",
+                "thread": "t_scripted",
+            }
+            assert received.qsize() == 2
+        key, token, body = received.get_nowait()
+        assert key and token == "Bearer stub-session-token"
+        assert body == {"body": "one logical send", "refs": [], "to": "reviewer"}
+        if failure != "forbidden":
+            assert received.get_nowait() == (key, token, body)
+
+
+@pytest.mark.parametrize("failure", ["hash", "create", "swap-root", "swap-ancestor", "dangling"])
+def test_download_rejects_changed_destination(shim_binary, tmp_path, failure):
+    parent = tmp_path / "approved"
+    root = parent / "root"
+    root.mkdir(parents=True)
+    outside = tmp_path / "unapproved"
+    (outside / "root").mkdir(parents=True)
+    dest = root / "copy.bin"
+    if failure == "dangling":
+        dest.symlink_to(outside / "missing.bin")
+    downloads = Queue()
+
+    def route(method, path, _headers, _body):
+        if (method, path) == ("GET", f"{BLOB_URL}/meta"):
+            return 200, BLOB_META, None
+        if (method, path) != ("GET", BLOB_URL):
+            return 404, {"error": "unexpected_request"}, None
+        downloads.put(path)
+        if failure == "create":
+            dest.write_bytes(b"keep this file")
+        if failure.startswith("swap-"):
+            directory = root if failure == "swap-root" else parent
+            target = outside / "root" if failure == "swap-root" else outside
+            directory.rename(directory.with_name(f"{directory.name}-moved"))
+            directory.symlink_to(target)
+        return 200, b"wrong hash" if failure == "hash" else BLOB, None
+
+    with hub_server(route) as url, joined_shim(url, BUS_FILE_ROOTS=str(root)) as shim:
+        answer = result(shim, "get_blob", blob_id=BLOB_ID, save_to=str(dest))
+        errors = {
+            "hash": "blob_corrupt",
+            "create": "file_exists",
+            "swap-root": "path_outside_roots",
+            "swap-ancestor": "path_outside_roots",
+            "dangling": "file_exists",
+        }
+        assert answer["isError"] and errors[failure] in answer["content"][0]["text"]
+    assert downloads.qsize() == (0 if failure == "dangling" else 1)
+    assert not list(outside.rglob("*.bin"))
+    if failure == "create":
+        assert dest.read_bytes() == b"keep this file"
+    else:
+        assert not dest.exists()
+
+
+def test_file_roots_accept_two_resolved_locations(shim_binary, tmp_path):
+    primary = tmp_path / "primary"
+    secondary = tmp_path / "secondary"
+    primary.mkdir()
+    secondary.mkdir()
+    alias = primary / "alias"
+    alias.symlink_to(secondary)
+    source = secondary / "payload.bin"
+    source.write_bytes(BLOB)
+    uploads = Queue()
+
+    def route(method, path, headers, body):
+        if (method, path) == ("POST", "/v1/blobs"):
+            uploads.put((headers["X-Blob-Name"], body))
+            return 200, {"blob_id": BLOB_ID, "size": len(BLOB)}, None
+        if (method, path) == ("GET", f"{BLOB_URL}/meta"):
+            return 200, BLOB_META, None
+        return 404, {"error": "unexpected_request"}, None
+
+    roots = f"{primary}:{secondary}"
+    with hub_server(route) as url, joined_shim(url, BUS_FILE_ROOTS=roots) as shim:
+        assert shim.call("put_blob", path=str(alias / source.name))["size"] == len(BLOB)
+        assert shim.call("get_blob", blob_id=BLOB_ID) == {
+            "mime": "application/octet-stream",
+            "size": len(BLOB),
+            "saved_to": None,
+        }
+    assert uploads.get_nowait() == (source.name, BLOB)
+
+
+def test_incomplete_inbox_response_is_not_retried(shim_binary):
+    calls = Queue()
+
+    def route(method, path, headers, _body):
+        calls.put((method, path, headers["Authorization"]))
+        return 200, b'{"delivery_id":', 128
+
+    with hub_server(route) as url, joined_shim(url) as shim:
+        answer = result(shim, "read")
+        assert answer["isError"] and "hub_unreachable" in answer["content"][0]["text"]
+    assert calls.qsize() == 1
+    assert calls.get_nowait() == ("GET", "/v1/inbox", "Bearer stub-session-token")
+
+
+def test_ack_retries_after_truncated_response(shim_binary):
+    acks = Queue()
+    first = threading.Event()
+    delivery = "scripted-delivery"
+
+    def route(method, path, headers, _body):
+        if (method, path) == ("GET", "/v1/inbox"):
+            return (
+                200,
+                {
+                    "messages": [{"id": "m_1", "thread": "t_1", "seq": 7}],
+                    "delivery_id": delivery,
+                    "has_more": False,
+                    "timed_out": False,
+                },
+                None,
+            )
+        if (method, path) == ("POST", f"/v1/deliveries/{delivery}/ack"):
+            acks.put(headers["Authorization"])
+            if not first.is_set():
+                first.set()
+                return 200, b'{"ok":', 64
+            return 200, {"ok": True}, None
+        return 404, {"error": "unexpected_request"}, None
+
+    with hub_server(route) as url, joined_shim(url) as shim:
+        answer = shim.call("read")
+        assert answer["messages"] == [{"id": "m_1", "thread": "t_1"}]
+        assert [acks.get(timeout=5) for _ in range(2)] == ["Bearer stub-session-token"] * 2
+    assert acks.empty()

@@ -143,6 +143,7 @@ research preview.
 
 ```bash
 make check     # lint, format check and the full test suite (about 4 minutes)
+make check-rust # build and test the optional Rust MCP shim
 ```
 
 Start with the [architecture doc](docs/architecture.md). Coding agents should read

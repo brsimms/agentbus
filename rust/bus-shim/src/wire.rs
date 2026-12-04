@@ -282,4 +282,70 @@ mod tests {
         );
         assert!(work.try_recv().is_err());
     }
+
+    #[tokio::test]
+    async fn reordered_frames_and_late_cancel_settle_only_matching_deliveries() -> io::Result<()> {
+        let (acks, mut work, first) = delivery();
+        let other_id = RequestId::String("other".into());
+        acks.register(
+            other_id.clone(),
+            Delivery {
+                token: "other-token".into(),
+                id: "other-delivery".into(),
+            },
+        );
+        let error = ServerJsonRpcMessage::error(
+            ErrorData::internal_error("test response failed", None),
+            Some(other_id),
+        );
+        let unsolicited = ServerJsonRpcMessage::response(
+            ServerResult::CallToolResult(Default::default()),
+            RequestId::Number(9),
+        );
+
+        write_frame(&mut tokio::io::sink(), &unsolicited, &acks).await?;
+        assert!(work.try_recv().is_err());
+        write_frame(&mut tokio::io::sink(), &error, &acks).await?;
+        assert!(
+            matches!(work.try_recv(), Ok(Settlement::Delivery(delivery, false))
+            if delivery.id == "other-delivery" && delivery.token == "other-token")
+        );
+        write_frame(&mut tokio::io::sink(), &first, &acks).await?;
+        acks.settle(&RequestId::Number(7), false);
+        assert!(
+            matches!(work.try_recv(), Ok(Settlement::Delivery(delivery, true))
+            if delivery.id == "test-delivery" && delivery.token == "test-token")
+        );
+        assert!(work.try_recv().is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn drain_preserves_acked_frames_and_cancels_other_deliveries() -> io::Result<()> {
+        let (acks, mut work, frame) = delivery();
+        acks.register(
+            RequestId::Number(8),
+            Delivery {
+                token: "test-token".into(),
+                id: "unflushed".into(),
+            },
+        );
+        write_frame(&mut tokio::io::sink(), &frame, &acks).await?;
+        let drain = tokio::spawn(async move { acks.drain().await });
+        assert!(
+            matches!(work.recv().await, Some(Settlement::Delivery(delivery, true))
+            if delivery.id == "test-delivery")
+        );
+        assert!(
+            matches!(work.recv().await, Some(Settlement::Delivery(delivery, false))
+            if delivery.id == "unflushed")
+        );
+        let Some(Settlement::Barrier(done)) = work.recv().await else {
+            return Err(io::Error::other("shutdown did not enqueue its barrier"));
+        };
+        done.send(())
+            .map_err(|_| io::Error::other("shutdown skipped its barrier"))?;
+        drain.await?;
+        Ok(())
+    }
 }

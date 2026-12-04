@@ -1,6 +1,6 @@
 use std::{env, fs, path::PathBuf, time::Duration};
 
-use reqwest::{Client, Method, Response, StatusCode, Url};
+use reqwest::{Client, Method, RequestBuilder, StatusCode, Url};
 use serde_json::Value;
 
 pub const SHUTDOWN: Duration = Duration::from_millis(250);
@@ -207,36 +207,13 @@ impl Hub {
         }
     }
 
-    pub async fn raw(req: reqwest::RequestBuilder, retry: bool) -> Result<Response, Failure> {
-        let mut delays = [200, 500, 1000].into_iter().take(if retry { 3 } else { 0 });
-        let mut next = req.try_clone();
-        let mut current = req;
-        loop {
-            let result = current.send().await;
-            if result
-                .as_ref()
-                .is_ok_and(|r| r.status() != StatusCode::SERVICE_UNAVAILABLE)
-                || next.is_none()
-            {
-                return Self::checked(result.map_err(|_| Failure::unavailable())?).await;
-            }
-            let Some(delay) = delays.next() else {
-                return Self::checked(result.map_err(|_| Failure::unavailable())?).await;
-            };
-            tokio::time::sleep(Duration::from_millis(delay)).await;
-            let Some(retry_req) = next.take() else {
-                return Err(Failure::unavailable());
-            };
-            next = retry_req.try_clone();
-            current = retry_req;
-        }
-    }
-
-    async fn checked(response: Response) -> Result<Response, Failure> {
+    async fn body(req: RequestBuilder) -> Result<(StatusCode, impl AsRef<[u8]>), Failure> {
+        let response = req.send().await.map_err(|_| Failure::unavailable())?;
         let status = response.status();
+        let body = response.bytes().await.map_err(|_| Failure::unavailable())?;
         if status.is_client_error() || status.is_server_error() {
-            let body = response.json::<Value>().await.ok();
-            return Err(match body.as_ref().filter(|v| v.is_object()) {
+            let parsed = serde_json::from_slice::<Value>(&body).ok();
+            return Err(match parsed.as_ref().filter(|v| v.is_object()) {
                 Some(v) => Failure::new(
                     status,
                     v["error"].as_str().unwrap_or("error"),
@@ -245,18 +222,37 @@ impl Hub {
                 None => Failure::new(status, "http_error", Value::Null),
             });
         }
-        Ok(response)
+        Ok((status, body))
     }
 
-    pub async fn json(req: reqwest::RequestBuilder, retry: bool) -> Result<Value, Failure> {
-        let response = Self::raw(req, retry).await?;
-        let status = response.status();
-        response.json().await.map_err(|e| {
-            if e.is_timeout() || e.is_body() {
-                Failure::unavailable()
-            } else {
-                Failure::new(status, "bad_response", Value::Null)
+    pub async fn raw(req: RequestBuilder) -> Result<Vec<u8>, Failure> {
+        Self::body(req)
+            .await
+            .map(|(_, body)| body.as_ref().to_vec())
+    }
+
+    pub async fn json(req: RequestBuilder, retry: bool) -> Result<Value, Failure> {
+        let mut delays = [200, 500, 1000].into_iter().take(if retry { 3 } else { 0 });
+        let mut current = req;
+        loop {
+            let next = current.try_clone();
+            match Self::body(current).await {
+                Ok((status, body)) => {
+                    return serde_json::from_slice(body.as_ref())
+                        .map_err(|_| Failure::new(status, "bad_response", Value::Null));
+                }
+                Err(error) => {
+                    let transient = error.status.is_none()
+                        || error.status == Some(StatusCode::SERVICE_UNAVAILABLE);
+                    match (transient, delays.next(), next) {
+                        (true, Some(delay), Some(req)) => {
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                            current = req;
+                        }
+                        _ => return Err(error),
+                    }
+                }
             }
-        })
+        }
     }
 }

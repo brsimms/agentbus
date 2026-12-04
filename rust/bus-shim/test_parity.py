@@ -1,7 +1,7 @@
 """Compare the opt-in Rust process with the Python shim against the local test hub."""
 
 import json
-from pathlib import Path
+from inspect import cleandoc
 
 import pytest
 
@@ -9,15 +9,6 @@ from tests.hubproc import running_hub
 from tests.shim import test_shim_process as process
 from tests.shim.test_fixtures_replay import load, replay
 from tests.shim.test_fixtures_replay import test_recorded_handshake_still_works as replay_case
-
-BINARY = Path(__file__).parent / "target" / "release" / "bus-shim-rust"
-
-
-@pytest.fixture
-def rust_shim(monkeypatch):
-    assert BINARY.is_file(), "cargo build --release --manifest-path rust/bus-shim/Cargo.toml"
-    monkeypatch.setattr(process, "SHIM", BINARY)
-    return BINARY
 
 
 @pytest.mark.parametrize("name", ["claude-plain", "claude-push", "codex"])
@@ -39,8 +30,16 @@ def test_tool_inventory_matches_python(rust_shim, monkeypatch):
     rust = record()
     monkeypatch.undo()
     python = record()
+
+    def inventory(reply):
+        return [
+            tool | {"description": cleandoc(tool["description"])}
+            for tool in reply["result"]["tools"]
+        ]
+
     assert rust[0] == python[0]
-    assert rust[1]["result"]["tools"] == python[1]["result"]["tools"]
+    # Python 3.13 removes docstring indentation during compilation.
+    assert inventory(rust[1]) == inventory(python[1])
 
 
 @pytest.mark.parametrize("how", ["SIGTERM", "SIGINT", "SIGHUP", "stdin EOF"])
@@ -111,11 +110,7 @@ def test_push_receipts(rust_shim, tmp_path, case):
     getattr(test_push_process, case)(tmp_path)
 
 
-@pytest.mark.parametrize("use_rust", [False, True], ids=["python", "rust"])
-def test_tools_against_hub(monkeypatch, tmp_path, use_rust):
-    if use_rust:
-        assert BINARY.is_file()
-        monkeypatch.setattr(process, "SHIM", BINARY)
+def test_tools_against_hub(shim_binary, tmp_path):
     root = tmp_path / "allowed"
     root.mkdir()
     outside = tmp_path / "outside"

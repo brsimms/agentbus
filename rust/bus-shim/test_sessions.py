@@ -1,0 +1,262 @@
+"""Exercise concurrent reads, lifecycle, and framing through both shim binaries."""
+
+import json
+import signal
+from contextlib import closing, contextmanager
+
+import pytest
+
+from tests.hubproc import running_hub
+from tests.shim import test_shim_process as process
+from tests.shim.test_push_process import peer
+
+
+@contextmanager
+def raw_shim(url, **env):
+    shim = process.RawShim(process.shim_env(url, **env))
+    try:
+        yield shim
+    finally:
+        shim.proc.stdin.close()
+        assert shim.finish()[0] == 0
+
+
+def response(shim, request_id):
+    return process._await_response(shim, request_id, timeout=5)[0]
+
+
+def error(shim, tool, **arguments):
+    answer = shim.request("tools/call", {"name": tool, "arguments": arguments})["result"]
+    assert answer["isError"], answer
+    return answer["content"][0]["text"]
+
+
+@pytest.mark.parametrize("version", ["2024-11-05", "2025-06-18", "2025-11-25"])
+def test_split_and_coalesced_frames(shim_binary, version):
+    def frame(method, request_id=None, **params):
+        result = {"jsonrpc": "2.0", "method": method}
+        if request_id is not None:
+            result["id"] = request_id
+        if params:
+            result["params"] = params
+        return json.dumps(result) + "\r\n"
+
+    with raw_shim("http://127.0.0.1:1") as shim:
+        init = frame(
+            "initialize",
+            "initialize-id",
+            protocolVersion=version,
+            clientInfo={"name": "framing-replay", "version": "0"},
+            capabilities={},
+        )
+        stdin = shim.proc.stdin
+        stdin.write(init[:19])
+        stdin.flush()
+        stdin.write(init[19:])
+        stdin.flush()
+        initialized = response(shim, "initialize-id")
+        assert initialized["result"]["protocolVersion"] == version
+        stdin.write(
+            frame("notifications/initialized") + frame("ping", 1) + frame("tools/list", "1")
+        )
+        stdin.flush()
+        replies = [json.loads(shim.lines.get(timeout=5)) for _ in range(2)]
+        assert {type(msg["id"]) for msg in replies} == {str, int}
+        by_id = {msg["id"]: msg for msg in replies}
+        assert by_id[1]["result"] == {}
+        assert len(by_id["1"]["result"]["tools"]) == 13
+
+
+def test_malformed_frame_does_not_corrupt_next_reply(rust_shim):
+    with raw_shim("http://127.0.0.1:1") as shim:
+        shim.initialize()
+        stdin = shim.proc.stdin
+        stdin.write('{"malformed" :\n')
+        stdin.write('{"jsonrpc":"2.0","id":"after","method":"ping"}\n')
+        stdin.flush()
+        failure = json.loads(shim.lines.get(timeout=5))
+        assert failure["error"]["code"] == -32700
+        assert response(shim, "after")["result"] == {}
+
+
+@pytest.mark.parametrize("phase", ["blocked-read", "after-flush", "after-ack"])
+def test_signal_shutdown_during_delivery_lifecycle(shim_binary, tmp_path, phase):
+    with running_hub(tmp_path) as hub, raw_shim(hub.url) as shim, closing(peer(hub.url)) as lead:
+        shim.initialize()
+        shim.call("join", name="developer")
+        if phase == "blocked-read":
+            shim.send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": "first",
+                    "method": "tools/call",
+                    "params": {"name": "read", "arguments": {"wait": True}},
+                }
+            )
+
+            def waiting():
+                agents = lead.get("/v1/agents").json()
+                return next(agent["listening"] for agent in agents if agent["name"] == "developer")
+
+            process.wait_for(waiting)
+        else:
+            sent = lead.post("/v1/messages", json={"to": "developer", "body": "delivered"}).json()
+            assert shim.call("read")["messages"][0]["id"] == sent["message_id"]
+            if phase == "after-ack":
+
+                def ack_committed():
+                    with process.db(tmp_path) as db:
+                        return (
+                            db.execute(
+                                "SELECT count(*) FROM deliveries WHERE acked_at IS NOT NULL"
+                            ).fetchone()[0]
+                            == 1
+                        )
+
+                process.wait_for(ack_committed)
+
+        shim.proc.send_signal(signal.SIGTERM)
+        code, stderr = shim.finish(timeout=2)
+        assert code == 0, stderr
+        with process.db(tmp_path) as db:
+            reason = db.execute(
+                """SELECT s.end_reason FROM sessions s
+                   JOIN identities i ON i.id = s.identity_id WHERE i.name = 'developer'"""
+            ).fetchone()
+            assert reason["end_reason"] == "ended"
+            settlements = db.execute("SELECT acked_at, cancelled_at FROM deliveries").fetchall()
+        if phase == "blocked-read":
+            assert settlements == []
+            sent = lead.post(
+                "/v1/messages", json={"to": "developer", "body": "later", "queue": True}
+            )
+            assert sent.is_success, sent.text
+            with raw_shim(hub.url) as resumed:
+                resumed.initialize()
+                resumed.call("join", name="developer")
+                assert resumed.call("read")["messages"][0]["body"] == "later"
+        else:
+            [settlement] = settlements
+            acked = settlement["acked_at"] is not None
+            assert acked != (settlement["cancelled_at"] is not None)
+            if phase == "after-ack":
+                assert acked
+            # Seeing the frame does not imply the hub committed its ack. Shut down in the
+            # race and check that a cancelled delivery can still be received after rejoining.
+            with raw_shim(hub.url) as resumed:
+                resumed.initialize()
+                resumed.call("join", name="developer")
+                messages = resumed.call("read")["messages"]
+                assert [m["id"] for m in messages] == ([] if acked else [sent["message_id"]])
+
+
+@pytest.mark.parametrize("profile", ["hub-cap", "read-only", "replacement"])
+def test_session_settings_and_identity(shim_binary, tmp_path, profile):
+    with running_hub(tmp_path, READ_HARD_CAP_S="1") as hub:
+        env = {"BUS_DEFAULT_GROUP": "coverage", "BUS_CLIENT_TIMEOUT_S": "30"}
+        with raw_shim(hub.url, **env) as shim:
+            shim.initialize()
+            joined = shim.call("join", name="developer", read_only=profile == "read-only")
+            assert joined["group"] == "coverage" and "session_token" not in joined
+            assert shim.call("whoami")["group"] == "coverage"
+            if profile == "hub-cap":
+                empty = shim.call("read", wait=True, timeout_s=10)
+                assert empty["wait_s"] == 1 and empty["timed_out"]
+                assert empty["clamped_by"] == "hub's read cap (1s)"
+            elif profile == "read-only":
+                assert "read_only" in error(shim, "read", wait=True)
+                assert shim.call("history") == {"messages": [], "has_more": False}
+            else:
+                with raw_shim(hub.url, **env) as replacement:
+                    replacement.initialize()
+                    replacement.call("join", name="developer")
+                    assert "session_replaced" in error(shim, "whoami")
+                    assert "already_joined" in error(replacement, "join", name="other")
+                    assert replacement.call("join", name="other", switch=True)["name"] == "other"
+
+
+def test_codex_notice_keeps_join_target_across_other_tools(shim_binary, tmp_path):
+    stub = tmp_path / "queue"
+    captured = tmp_path / "argv"
+    staged = captured.with_suffix(".tmp")
+    stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{staged}" && mv "{staged}" "{captured}"\n')
+    stub.chmod(0o700)
+    with (
+        running_hub(tmp_path) as hub,
+        raw_shim(
+            hub.url, BUS_PUSH="codex", BUS_CODEX_BIN=str(stub), BUS_PUSH_QUIET_S="0.2"
+        ) as shim,
+        closing(peer(hub.url)) as lead,
+    ):
+        shim.initialize()
+        joined = shim.request(
+            "tools/call",
+            {
+                "name": "join",
+                "arguments": {"name": "developer"},
+                "_meta": {"x-codex-turn-metadata": {"thread_id": "owner"}},
+            },
+        )
+        assert not joined["result"].get("isError"), joined
+        shim.call("join", name="developer")
+        shim.request("tools/call", {"name": "whoami", "_meta": {"threadId": "other-tool-thread"}})
+        posted = lead.post("/v1/messages", json={"to": "developer", "body": "never show this"})
+        assert posted.is_success, posted.text
+        process.wait_for(captured.exists, timeout=8)
+        *target, notice = captured.read_text().splitlines()
+        assert target == ["queue", "--thread", "owner", "--message"]
+        assert notice in {
+            "agentbus: 1 unread message",
+            "agentbus: 1 unread message, latest from lead",
+        }
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("BUS_PUSH", "manual"),
+        ("BUS_HEARTBEAT_S", "nan"),
+        ("BUS_CLIENT_TIMEOUT_S", "-1"),
+        ("BUS_PUSH_INTERVAL_S", "0"),
+        ("BUS_FILE_ROOTS", ":"),
+    ],
+)
+def test_invalid_settings_refuse_startup(shim_binary, key, value):
+    import subprocess
+
+    env = process.shim_env("http://127.0.0.1:1", **{key: value})
+    result = subprocess.run([process.SHIM], env=env, check=False, capture_output=True, input=b"")
+    assert result.returncode == 2
+    assert not result.stdout and key.encode() in result.stderr
+    assert env["BUS_SECRET"].encode() not in result.stderr
+
+
+def test_blob_windows_match_python_byte_cursor(shim_binary, tmp_path):
+    from agentbus.shim.server import decode_window
+
+    data = "🎉aá✓".encode() + b"\xe2\x82q\x80" + "z𐍈".encode() + b"\xf0\x9f"
+    file = tmp_path / "paged.txt"
+    file.write_bytes(data)
+    with running_hub(tmp_path) as hub, raw_shim(hub.url, BUS_FILE_ROOTS=str(tmp_path)) as shim:
+        shim.initialize()
+        assert "not_joined" in error(shim, "whoami")
+        shim.call("join", name="developer")
+        blob = shim.call("put_blob", path=str(file), mime="text/plain")["blob_id"]
+        for offset in range(len(data) + 2):
+            for max_chars in (1, 2, 5):
+                window = data[offset : offset + max_chars * 4]
+                text, consumed = decode_window(
+                    window, max_chars, at_end=offset + len(window) >= len(data)
+                )
+                page = shim.call("get_blob", blob_id=blob, offset=offset, max_chars=max_chars)
+                assert page == {
+                    "content": text,
+                    "mime": "text/plain",
+                    "size": len(data),
+                    "offset": offset,
+                    "returned": len(text),
+                    "next_offset": offset + consumed,
+                    "truncated": offset + consumed < len(data),
+                }
+        assert "bad_arguments" in error(shim, "get_blob", blob_id=blob, offset=-1)
+        assert "bad_arguments" in error(shim, "get_blob", blob_id=blob, max_chars=0)

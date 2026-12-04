@@ -871,14 +871,9 @@ impl Shim {
         } else {
             req
         };
-        let response = Hub::raw(req, false)
+        Hub::raw(req)
             .await
-            .map_err(|e| e.message(&self.hub, &session.name))?;
-        response
-            .bytes()
-            .await
-            .map(|b| b.to_vec())
-            .map_err(|_| "hub_unreachable: blob download failed".into())
+            .map_err(|e| e.message(&self.hub, &session.name))
     }
 
     async fn get_blob(&self, session: &Session, args: &Value) -> Answer {

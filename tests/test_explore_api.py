@@ -126,6 +126,44 @@ async def test_windows(client, hub: Hub, clock: FakeClock):
     assert_error(r, 404, "group_not_found")
 
 
+async def test_activity_series_and_thread_filters_share_inclusive_millisecond_bounds(
+    client, hub: Hub, clock: FakeClock
+):
+    sender = await join(client, "sender")
+    await join(client, "recipient", secret=SECRET_B)
+    other = await join(client, "sender", group="other")
+    await join(client, "recipient", group="other", secret=SECRET_B)
+    thread = (await send(client, sender, "before", to="recipient", kind="outside"))["thread"]
+    clock.advance(0.001)
+    since = hub.repo.now()
+    lower = await send(client, sender, "lower", thread=thread)
+    await send(client, other, "another group", to="recipient")
+    clock.advance(0.001)
+    until = hub.repo.now()
+    upper = await send(client, sender, "upper", thread=thread)
+    clock.advance(0.001)
+    await send(client, sender, "after", thread=thread, kind="outside")
+
+    bounds = {"since": since, "until": until}
+    data = await _activity(client, **bounds)
+    assert data["total"] == 2
+    assert [r["id"] for r in data["recent"]] == [lower["message_id"], upper["message_id"]]
+    assert data["last_message"]["id"] == upper["message_id"] and data["seq"] == upper["seq"]
+    counts = await _series(client, **bounds, bucket=1)
+    assert sum(r["total"] for r in counts["buckets"]) == 2
+    assert [r["by_thread"] for r in counts["buckets"] if r["total"]] == [{thread: 2}]
+
+    params = {"group": "default", **bounds}
+    response = await client.get("/v1/admin/threads", headers=ADMIN, params=params)
+    assert response.status_code == 200, response.text
+    assert [(row["id"], row["in_range"]) for row in response.json()] == [(thread, 2)]
+    outside = await client.get(
+        "/v1/admin/threads", headers=ADMIN, params=params | {"kind": "outside"}
+    )
+    assert outside.status_code == 200, outside.text
+    assert outside.json() == []
+
+
 async def test_agent_entries_carry_the_panel_stats(client, hub: Hub, clock: FakeClock):
     """joined_at, last_sent, last_received and threads in the window."""
     dev = await join(client, "dev")

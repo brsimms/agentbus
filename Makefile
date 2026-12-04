@@ -1,13 +1,21 @@
-.PHONY: check check-all lint test probes soak image fmt
+.PHONY: check check-all check-rust lint test probes soak image fmt
 
 ENGINE ?= $(shell command -v podman || command -v docker)
 CHECK_IMAGE = agentbus-hub-check
+RUST_SHIM = rust/bus-shim/Cargo.toml
 
 check: lint test
 
-# Everything, including what `check` leaves out. Needs Google Chrome and Podman or Docker.
+# Everything, including what `check` leaves out. Needs Chrome, Rust, and Podman or Docker.
 check-all: export REQUIRE_BROWSER = 1
-check-all: check probes soak image
+check-all: check check-rust probes soak image
+
+check-rust:
+	cargo fmt --check --manifest-path $(RUST_SHIM)
+	cargo clippy --release --locked --all-targets --manifest-path $(RUST_SHIM) -- -D warnings
+	cargo test --release --locked --manifest-path $(RUST_SHIM)
+	cargo build --release --locked --manifest-path $(RUST_SHIM)
+	uv run --locked python -m pytest -q rust/bus-shim
 
 lint:
 	uv run ruff check .

@@ -4,17 +4,15 @@ This standalone Unix binary serves the same hub API as the Python shim. The inst
 `bus-shim` entry point stays on Python. Build and test the prototype from the repository root.
 
 ```sh
-cargo build --release --locked --manifest-path rust/bus-shim/Cargo.toml
-cargo test --release --locked --manifest-path rust/bus-shim/Cargo.toml
-cargo clippy --release --locked --all-targets --manifest-path rust/bus-shim/Cargo.toml -- -D warnings
-uv run pytest -q rust/bus-shim/test_parity.py
+make check-rust
 uv run python rust/bus-shim/bench_startup.py --samples 20
 ```
 
 The Python test harness launches temporary hubs with synthetic credentials. It replays the
 recorded Claude and Codex handshakes, checks all 13 wire tool schemas against the Python process,
 and exercises messaging, session shutdown, cancelling a wait, wait clamping, blob byte offsets,
-file roots, and delivery of Claude and Codex notifications. Rust tests exercise the same writer
+file roots, and delivery of Claude and Codex notifications. A scripted hub exercises retries,
+bad responses and file changes during a blob transfer. Rust tests exercise the same writer
 as the process, holding, failing, and cancelling a flush before a delivery can be acknowledged.
 
 The prototype embeds the Python instruction text and tool inventory. Change the copies together
@@ -53,4 +51,5 @@ Python uses Pydantic for permissive type coercion and detailed validation errors
 against the advertised types and returns shorter errors. JSON text formatting, malformed MCP
 frames, stderr diagnostics, MIME inference, and arbitrary platform and network configurations
 still need comparison before replacing the Python entry point. The parity suite uses recorded
-clients and a Codex queue stub. Live clients and Linux are unverified.
+clients and a Codex queue stub. The suite passes on arm64 macOS and in an x86_64 Linux
+container. Live interactive clients remain unverified.

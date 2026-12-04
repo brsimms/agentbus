@@ -11,7 +11,7 @@ import pytest
 from agentbus.clock import FakeClock
 from agentbus.hub import archive as archive_mod
 from agentbus.hub.state import Hub
-from tests.helpers import ADMIN, SECRET_B, bearer, join, put_blob, read, send
+from tests.helpers import ADMIN, SECRET_B, ack, bearer, bodies, join, put_blob, read, send
 
 DAY = 86400
 
@@ -63,6 +63,31 @@ async def test_dry_run_reports_and_changes_nothing(client, hub: Hub, clock: Fake
     assert r["unreferenced_blobs"] == [s["blob"]]
     assert before == {t: _count(hub, f"SELECT count(*) FROM {t}") for t in archive_mod.TABLES}
     assert not hub.config.archive_dir.exists()
+
+
+async def test_deleting_one_thread_preserves_the_other_item_of_a_live_delivery(client, hub: Hub):
+    dev = await join(client, "developer")
+    rev = await join(client, "reviewer1", secret=SECRET_B)
+    deleted = (await send(client, dev, "delete this", to="reviewer1"))["thread"]
+    kept = (await send(client, dev, "keep this", to="reviewer1"))["thread"]
+    leased = await read(client, rev)
+    assert bodies(leased) == ["delete this", "keep this"]
+
+    response = await client.post(
+        "/v1/admin/archive",
+        headers=ADMIN,
+        json={"threads": [deleted], "include_open": True, "dump": False},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["unread_in_selected_threads"] == {"reviewer1": 1}
+    assert response.json()["live_leases"] == 1
+    assert bodies(await read(client, rev)) == []
+    assert (await ack(client, rev, leased["delivery_id"]))["acked"] == 1
+
+    c = hub.db.conn()
+    assert c.execute("SELECT thread_id FROM messages").fetchone()[0] == kept
+    assert not c.execute("SELECT 1 FROM pending_unacked").fetchall()
+    assert not c.execute("PRAGMA foreign_key_check").fetchall()
 
 
 async def test_archive_moves_exactly_the_old_rows(client, hub: Hub, clock: FakeClock):
