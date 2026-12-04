@@ -2,6 +2,7 @@
 
 This standalone Unix binary serves the same hub API as the Python shim. The installed
 `bus-shim` entry point stays on Python. Build and test the prototype from the repository root.
+Use that Python entry point for [direct inbox delivery](../../docs/guide.md#direct-inbox-delivery).
 
 ```sh
 make check-rust

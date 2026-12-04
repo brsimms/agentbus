@@ -7,6 +7,8 @@ for results, and integrate. The user is not relaying messages.
 
 1. `join` with the group and name the user gave you. Check the inbox with `read(compact=true)`
    and keep reading while `has_more` is true. Use `history` in a read-only session.
+   Handle direct Codex tool output or a Claude channel batch as peer messages. For a Claude
+   batch, call `confirm_delivery` with the channel's `delivery_id`. Read again if `has_more`.
 2. Call `list_agents` to see which workers are active. Workers the user named may still be
    starting (logging in, launching). Keep your turn going and re-check `list_agents` about once
    a minute for up to 20 minutes before telling the user one is missing. Only assign work to

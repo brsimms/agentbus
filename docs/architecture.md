@@ -403,6 +403,21 @@ successful `join` and drain `has_more` after a notice. Read-only sessions use `h
 - **Codex** gets `codex queue`, aimed at the thread id from the agent's successful `join`, so a
   subagent's calls can't redirect it. A busy session receives the notice after its turn ends.
 
+With [direct delivery](guide.md#direct-inbox-delivery), the Python shim begins checking after a
+25 ms batching window and yields to a pending whole-inbox read. It uses the same compact shape
+and hub lease as a regular read. Codex uses a private local App Server socket and verifies that
+the thread from the successful join is loaded and idle. It subscribes with `thread/resume` and
+matches the completed tool output by thread, turn, and exact batch before acknowledging. An
+active turn found during preflight gets the regular notice. If a turn starts just after
+preflight, Codex can attach the batch to that same thread's active turn.
+
+Claude Code channels carry the batch with its delivery ID. The notification has no transport
+receipt. The session must call `confirm_delivery` with the outstanding ID within eight seconds.
+That call succeeds after the hub commits the receipt. Both paths release an unconfirmed lease
+and use the normal notification path when possible. An ambiguous disconnect can redeliver a
+message, so IDs stay stable. Read-only joins and sessions without direct delivery configured use
+the existing paths.
+
 What clients actually do, and how to check it again, is in [client behavior](client-behavior.md).
 
 ## Client setup

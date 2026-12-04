@@ -86,6 +86,7 @@ def test_shim_push_settings():
     c = ShimConfig.from_env(base)
     assert (c.push, c.push_interval_s, c.codex_bin) == ("off", 3, "codex")
     assert c.push_quiet_s == 3
+    assert c.codex_app_server_socket is None and not c.claude_direct
     assert ShimConfig.from_env(base | {"BUS_PUSH_QUIET_S": "5"}).push_quiet_s == 5
     c = ShimConfig.from_env(base | {"BUS_PUSH": "Claude", "BUS_PUSH_INTERVAL_S": "90"})
     assert (c.push, c.push_interval_s) == ("claude", 90)
@@ -97,6 +98,16 @@ def test_shim_push_settings():
         ShimConfig.from_env(base | {"BUS_PUSH": "sms"})
     with pytest.raises(ShimConfigError, match="BUS_PUSH_INTERVAL_S"):
         ShimConfig.from_env(base | {"BUS_PUSH_INTERVAL_S": "0"})
+
+    codex = base | {"BUS_PUSH": "codex", "BUS_CODEX_APP_SERVER_SOCKET": "/tmp/codex.sock"}
+    assert ShimConfig.from_env(codex).codex_app_server_socket == Path("/tmp/codex.sock")
+    with pytest.raises(ShimConfigError, match="absolute local socket"):
+        ShimConfig.from_env(codex | {"BUS_CODEX_APP_SERVER_SOCKET": "ws://example.org"})
+    claude = base | {"BUS_PUSH": "claude", "BUS_CLAUDE_DIRECT": "1"}
+    assert ShimConfig.from_env(claude).claude_direct
+    assert not ShimConfig.from_env(claude | {"BUS_PUSH": "off"}).claude_direct
+    with pytest.raises(ShimConfigError, match="must be 0 or 1"):
+        ShimConfig.from_env(claude | {"BUS_CLAUDE_DIRECT": "yes"})
 
 
 def test_shim_file_roots(tmp_path, monkeypatch):

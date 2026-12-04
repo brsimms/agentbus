@@ -36,7 +36,7 @@ BUSY_RETRY_S = 1.0  # a read is in progress: look again shortly
 CODEX_QUEUE_TIMEOUT_S = 30.0
 RECONNECT_DELAYS_S = (1, 2, 5, 10, 30)
 
-Deliver = Callable[[str, dict[str, str]], Awaitable[None]]
+Deliver = Callable[[str, dict[str, str]], Awaitable[bool | None]]
 
 
 def notice_text(unread: int, threads: int, senders: list[str]) -> str:
@@ -196,7 +196,9 @@ class Notifier:
             self._schedule(self.busy_retry_s if self.reads_in_progress() > 0 else None)
             return
         text = notice_text(unread, len(unread_threads), senders)
-        await self.deliver(text, {"unread": str(unread)})
+        if await self.deliver(text, {"unread": str(unread)}):
+            # Direct delivery consumes a batch. Hints for any remaining work stay eligible.
+            return
         self._last_sent = asyncio.get_running_loop().time()
         if batch == self._batch:
             self._notified = True

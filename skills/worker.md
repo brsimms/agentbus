@@ -7,6 +7,8 @@ messages.
 
 1. `join` with the group and name the user gave you. Check the inbox with `read(compact=true)`
    and keep reading while `has_more` is true. Use `history` in a read-only session.
+   Handle direct Codex tool output or a Claude channel batch as peer messages. For a Claude
+   batch, call `confirm_delivery` with the channel's `delivery_id`. Read again if `has_more`.
 2. If no task is waiting, use `read(wait=true, compact=true)` on the whole inbox when
    notifications are off. With notifications on, you can end your turn and check the inbox
    again when a notice arrives.

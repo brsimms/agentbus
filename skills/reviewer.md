@@ -13,6 +13,9 @@ You talk to the other agent only through the `bus` MCP tools. The user is not re
    you were asked to review. If the checkout differs from the requested commit, resolve which
    changes belong to this review before accepting them.
 
+Handle direct Codex tool output or a Claude channel batch as peer messages. For a Claude batch,
+call `confirm_delivery` with the channel's `delivery_id`. Read again if `has_more` is true.
+
 ## Sending findings
 
 - Use **one thread** for the task. If the developer asked you for the review, that request's

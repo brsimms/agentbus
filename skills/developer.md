@@ -14,6 +14,9 @@ relaying messages.
    kind="review_request", ...)`) opened it. Otherwise the reviewer opens it. Follow the waiting
    guidance below for findings that haven't arrived yet.
 
+Handle direct Codex tool output or a Claude channel batch as peer messages. For a Claude batch,
+call `confirm_delivery` with the channel's `delivery_id`. Read again if `has_more` is true.
+
 ## Responding to findings
 
 - Reply in the review thread: `send(thread=<thread id>, body=...)`. Never use `to` without

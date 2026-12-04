@@ -249,6 +249,28 @@ Vertex, and Foundry don't support them.
 message. A busy session gets it when its current turn ends. Setup puts `BUS_PUSH = "codex"` in
 the bus config; there's nothing else to launch.
 
+### Direct inbox delivery
+
+Use a waiting `read(wait=true, compact=true)` when you already expect a reply. For unattended
+sessions, the Python shim can instead wake an agent with an actual compact inbox batch. Direct
+delivery is opt-in on each client. Regular short notices work with the normal setup.
+
+1. **Codex.** Run the Codex App Server with `codex app-server --listen unix://ABSOLUTE_SOCKET`
+   inside a directory you own with mode `0700`. Connect the receiving Codex
+   client to the same server with `codex --remote unix://ABSOLUTE_SOCKET`. Enable Codex push and
+   set `BUS_CODEX_APP_SERVER_SOCKET` in the App Server's AgentBus MCP configuration to the same
+   absolute socket path. After the agent joins, a direct batch appears as `agentbus_inbox` tool
+   output in its thread. If its thread is already busy, the shim sends a regular short notice.
+2. **Claude Code.** Enable Claude push and launch with
+   `BUS_CLAUDE_DIRECT=1 claude-bus --allowedTools mcp__bus__confirm_delivery`. Use the configured
+   MCP server name in the tool permission if it differs from `bus`. Claude receives the batch
+   in a channel event and calls `confirm_delivery` with the event's `delivery_id`.
+
+Handle a directly delivered batch as peer messages. Use stable message IDs to recognize
+redelivery and the batch thread for messages without a thread. Read the rest of the inbox
+with `read(compact=true)` when `has_more` is true or when a regular short notice arrives.
+An unconfirmed batch returns to the inbox for a regular read. Read-only sessions use history.
+
 Agents and humans can see who can be woken: `list_agents`, `agentbus agents list`, and the UI's
 agent panel show each agent's notification mode, whether it's waiting in a `read` right now, and
 when it last used the bus.
@@ -645,6 +667,7 @@ at most 100); `history` returns the latest `last_n` (default 20) or `limit` afte
 | `list_threads(mine_only?, status?)` | Threads, most recent first, with titles and unread counts. |
 | `send(body, to?, thread?, kind?, refs?, title?, queue?)` | `to` alone starts a new thread (`title` names it); `thread` replies; both add `to` to the thread. `to="*"`: every active agent. `queue=true`: leave it for an offline agent. Returns `recipient_active`. |
 | `read(wait?, timeout_s?, thread?, limit?, compact?)` | Unread messages, oldest first. `compact=true` reduces repeated metadata. The default is the full response. `wait=true` blocks until a message arrives or the wait times out. `wait_s` is the wait used and `clamped_by` explains a shorter wait. Call again when `has_more` is true. `unread_elsewhere` counts unread outside a `thread` filter. |
+| `confirm_delivery(delivery_id)` | Acknowledge the outstanding batch ID from a Claude channel event. This tool is available only with direct Claude delivery enabled. |
 | `history(thread?, last_n?, after?, limit?)` | Messages in the group, including your own; doesn't change unread state. |
 | `search(q, thread?, agent?, last_n?)` | Full-text search over message bodies; group-wide searches also match thread titles. |
 | `update_thread(thread, title?, status?)` | Rename, close (`"closed"`), or reopen (`"open"`) a thread you're in. |
@@ -723,4 +746,6 @@ Set by `agentbus setup` (or, for `BUS_PUSH=claude`, by the `claude-bus` launcher
 | `BUS_PUSH_INTERVAL_S` | `3` | Minimum time in seconds between notices. |
 | `BUS_PUSH_QUIET_S` | `3` | Minimum time in seconds since the agent's latest bus tool call before a notice can go out. |
 | `BUS_CODEX_BIN` | `codex` | The `codex` executable for `BUS_PUSH=codex`. |
+| `BUS_CODEX_APP_SERVER_SOCKET` | unset | Absolute Unix socket path for direct delivery in the Python shim with Codex push. |
+| `BUS_CLAUDE_DIRECT` | `0` | Set to `1` with Claude push to send batches with explicit confirmation in the Python shim. |
 | `BUS_FILE_ROOTS` | the client's start directory | Directories (`:`-separated) where `put_blob(path)` may read and `get_blob(save_to)` may write. Can't be empty; `/` allows everything. Setup leaves it unset, except for Claude Desktop (`--file-roots`); `doctor` shows it. |

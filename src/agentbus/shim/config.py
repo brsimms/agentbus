@@ -32,6 +32,8 @@ class ShimConfig:
         DEFAULT_PUSH_QUIET_S  # defer notices until the agent hasn't used the bus for this long
     )
     codex_bin: str = "codex"
+    codex_app_server_socket: Path | None = None
+    claude_direct: bool = False
     # Where put_blob(path) may read and get_blob(save_to) may write. Default:
     # the shim's working directory, which is the directory the client session started in.
     file_roots: tuple[Path, ...] = field(default_factory=lambda: (Path.cwd().resolve(),))
@@ -61,6 +63,13 @@ class ShimConfig:
         push = (env.get("BUS_PUSH") or "off").strip().lower()
         if push not in ("off", "claude", "codex"):
             raise ConfigError(f"BUS_PUSH must be off, claude or codex, got {push!r}")
+        socket_path = env.get("BUS_CODEX_APP_SERVER_SOCKET") if push == "codex" else None
+        codex_socket = Path(socket_path).expanduser() if socket_path else None
+        if codex_socket is not None and not codex_socket.is_absolute():
+            raise ConfigError("BUS_CODEX_APP_SERVER_SOCKET must be an absolute local socket path")
+        claude_direct = env.get("BUS_CLAUDE_DIRECT", "0") if push == "claude" else "0"
+        if claude_direct not in ("0", "1"):
+            raise ConfigError("BUS_CLAUDE_DIRECT must be 0 or 1")
 
         roots_raw = env.get("BUS_FILE_ROOTS")
         if roots_raw is None:
@@ -85,5 +94,7 @@ class ShimConfig:
             push_interval_s=num("BUS_PUSH_INTERVAL_S", d.push_interval_s),
             push_quiet_s=num("BUS_PUSH_QUIET_S", d.push_quiet_s),
             codex_bin=env.get("BUS_CODEX_BIN") or d.codex_bin,
+            codex_app_server_socket=codex_socket,
+            claude_direct=claude_direct == "1",
             file_roots=file_roots,
         )
