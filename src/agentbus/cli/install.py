@@ -57,7 +57,7 @@ PUSH_EXPLAINER = {
     "claude": (
         "Notifications (optional, off by default). When a message arrives for an agent whose turn "
         'has ended, the bus can nudge it with a short notice such as "agentbus: 2 unread '
-        'messages, latest from lead" (never the message itself), at most once a minute. In '
+        'messages, latest from lead" when its inbox has a new unread batch. In '
         "Claude Code this uses channels, a research preview: Claude Code only accepts them from "
         "a session started with `--dangerously-load-development-channels server:<name>`, and "
         "warns about development channels when it starts. Setup can install a `claude-bus` "
@@ -68,7 +68,7 @@ PUSH_EXPLAINER = {
     "codex": (
         "Notifications (optional, off by default). When a message arrives for an agent whose turn "
         'has ended, the bus can nudge it with a short notice such as "agentbus: 2 unread '
-        'messages, latest from lead" (never the message itself), at most once a minute. For '
+        'messages, latest from lead" when its inbox has a new unread batch. For '
         "Codex the bus runs `codex queue`, which adds the notice to the session as a message; a "
         "busy session gets it when its current turn ends. Without notifications everything "
         "still works: agents just don't see new messages until they next check the bus."

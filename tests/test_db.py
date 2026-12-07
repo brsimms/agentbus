@@ -1,9 +1,13 @@
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from agentbus.clock import FakeClock
+from agentbus.hub import db as db_module
 from agentbus.hub.db import SCHEMA_VERSION, Database
+from agentbus.hub.repo import Repo
 
 TABLES = {
     "groups", "identities", "sessions", "threads", "participants", "messages", "deliveries",
@@ -71,6 +75,77 @@ def _insert_message(db: Database, mid: str, body: str) -> int:
             (mid, body),
         )
         return cur.lastrowid
+
+
+def test_migrate_backfills_pending_projection(db_path: Path, clock: FakeClock, monkeypatch):
+    db = Database(db_path)
+    with monkeypatch.context() as old:
+        old.setattr(db_module, "SCHEMA_VERSION", 4)
+        db.migrate()
+    _seed_thread(db)
+    acked = _insert_message(db, "m_acked", "acknowledged")
+    leased = _insert_message(db, "m_leased", "leased")
+    available = _insert_message(db, "m_available", "available")
+    repo = Repo(db, clock)
+    with db.transaction() as c:
+        _add_identity(c, "i_2", "g_1", "recipient")
+        _add_identity(c, "i_3", "g_1", "nonparticipant")
+        c.executemany("INSERT INTO participants VALUES ('t_1', ?, 'z')", [("i_1",), ("i_2",)])
+        c.execute(
+            "INSERT INTO sessions (id, identity_id, token_hash, created_at, last_heartbeat) "
+            "VALUES ('s_1', 'i_2', 'token', 't', 't')"
+        )
+        delivery = repo.create_delivery(c, "s_1", "i_2", [acked], 10)
+        repo.ack_delivery(c, delivery, "i_2")
+        repo.create_delivery(c, "s_1", "i_2", [leased], 10)
+    db.close()
+
+    for _ in range(2):
+        db.migrate()
+        assert [
+            tuple(r)
+            for r in db.conn().execute(
+                "SELECT identity_id, thread_id, message_seq FROM pending_unacked "
+                "ORDER BY message_seq"
+            )
+        ] == [("i_2", "t_1", leased), ("i_2", "t_1", available)]
+        db.close()
+    c = db.conn()
+    assert [r["seq"] for r in repo.inbox(c, "i_2", None, 10)] == [available]
+    clock.advance(10)
+    assert [r["seq"] for r in repo.inbox(c, "i_2", "t_1", 10)] == [leased, available]
+    db.close()
+
+
+def test_pending_migration_rolls_back_and_retries_after_failure(db_path: Path, monkeypatch):
+    db = Database(db_path)
+    with monkeypatch.context() as old:
+        old.setattr(db_module, "SCHEMA_VERSION", 4)
+        db.migrate()
+    _seed_thread(db)
+    seq = _insert_message(db, "m_1", "unread while upgrading")
+    with db.transaction() as c:
+        _add_identity(c, "i_2", "g_1", "recipient")
+        c.execute("INSERT INTO participants VALUES ('t_1', 'i_2', 'z')")
+    with monkeypatch.context() as broken:
+        broken.setitem(
+            db_module.MIGRATIONS, 5,
+            db_module.MIGRATIONS[5] + "SELECT * FROM forced_migration_failure;",
+        )  # fmt: skip
+        with pytest.raises(sqlite3.OperationalError, match="forced_migration_failure"):
+            db.migrate()
+
+    with closing(sqlite3.connect(db_path)) as observer:
+        assert observer.execute("PRAGMA user_version").fetchone()[0] == 4
+        names = {r[0] for r in observer.execute("SELECT name FROM sqlite_master")}
+        assert "pending_unacked" not in names and "messages_group_created" not in names
+    db.close()
+
+    db.migrate()
+    c = db.conn()
+    assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    assert tuple(c.execute("SELECT * FROM pending_unacked").fetchone()) == ("i_2", "t_1", seq)
+    db.close()
 
 
 def _fts(db: Database, q: str) -> list[int]:

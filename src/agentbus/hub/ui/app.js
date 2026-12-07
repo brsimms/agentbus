@@ -24,7 +24,7 @@ const state = {
   group: null,
   threads: new Map(), // id -> summary
   freshThreads: new Set(),
-  thread: null, // export json of the open thread
+  thread: null, // the open thread's loaded messages and snapshot metadata
   agents: [],
   tab: "messages",
   page: "threads", // top-level page
@@ -37,11 +37,14 @@ const state = {
   conn: 0, // bumped on every stream connection; a dead connection's resync must not apply
   openSeq: 0, // bumped on every openThread
   searchSeq: 0,
-  loadingThread: null, // thread id whose export is in flight
+  loadingThread: null,
+  threadLoad: null,
+  loadingResync: false,
+  viewSeen: new Set(), // message frames newer than the view snapshot
   pendingMsgs: [], // live messages for loadingThread, applied once it loads
   // The open thread under a time filter: "show all" pressed, and whether the first message in
   // the range is marked (not when a specific message was asked for). Kept across a resync.
-  rangeView: { thread: null, showAll: false, mark: false },
+  rangeView: { since: null, until: null, showAll: false, mark: false },
   // The thread list's filter, sent whole to the hub. Kept for the session only: a deep
   // link from Explore is a glance, not a mode.
   threadFilter: noFilter(""),
@@ -51,7 +54,7 @@ const state = {
   seenRev: new Map(),
   threadsLoading: false,
   threadFrames: [],
-  // The open thread's own rev (from its export) and the thread frames that raced the export:
+  // The open thread's own rev and the thread frames that raced the snapshot:
   // each consumer orders frames against its own snapshot.
   viewRev: 0,
   pendingThreadFrames: [],
@@ -410,12 +413,14 @@ function setThreadFilter(change) {
 
 // A new filter, and the open thread's range view with it: a changed range shows (and marks)
 // afresh, whatever "show all" said about the old one.
-function replaceThreadFilter(f) {
+function replaceThreadFilter(f, { navigate = true } = {}) {
   const old = state.threadFilter;
   state.threadFilter = f;
   $("status-filter").value = f.status;
   renderChips();
-  if (old.since !== f.since || old.until !== f.until) Object.assign(state.rangeView, { showAll: false, mark: true });
+  if (old.since === f.since && old.until === f.until) return;
+  const id = state.loadingThread || state.thread?.thread.id;
+  if (navigate && id && (timeFiltered(f) || state.loadingThread)) openThread(id);
   applyRange();
 }
 
@@ -437,7 +442,7 @@ function showOnly(id) {
 }
 
 function closeThread() {
-  state.openSeq += 1; // an export still in flight (an open, a resync) must not reopen it
+  state.openSeq += 1; // an in-flight snapshot must not reopen it
   state.loadingThread = null;
   state.thread = null;
   state.people = null;
@@ -448,94 +453,129 @@ function closeThread() {
   renderThreads();
 }
 
-async function openThread(id, highlight, { resync = false } = {}) {
+function openThread(id, highlight, options = {}) {
+  state.threadLoad = loadThreadView(id, highlight, options);
+  return state.threadLoad;
+}
+
+async function loadThreadView(id, highlight, { resync = false, direction = null, latest = false, conn = null } = {}) {
+  const current = state.thread?.thread.id === id ? state.thread : null;
+  if (direction && (!current || state.loadingThread)) return;
+  const merge = current && (resync || direction);
+  const forward = direction === "newer" || (resync && current?.follow);
+  const first = current?.messages[0], last = current?.messages.at(-1);
+  const { since, until } = state.threadFilter;
+  const params = { since, until };
+  if (direction === "older") params.before = first.seq;
+  else if (forward) params.after = current.loadedSeq;
+  else if (resync && current) {
+    params.around = last?.id;
+  } else if (highlight) params.around = highlight;
+  else if (!latest && timeFiltered()) params.focus = "range";
+
   const seq = ++state.openSeq;
   const gen = state.gen;
   state.loadingThread = id;
-  if (state.pendingFor !== id) { // what waits for another thread's export no longer applies
+  state.loadingResync = resync;
+  if (state.pendingFor !== id) {
     Object.assign(state, { pendingFor: id, pendingMsgs: [], pendingThreadFrames: [] });
   }
-  const data = await guarded(() => api(`/v1/admin/export/thread/${encodeURIComponent(id)}?format=json`));
+  const data = await guarded(() => api(`/v1/admin/threads/${encodeURIComponent(id)}/view?${q(params)}`));
   if (seq !== state.openSeq || gen !== state.gen) return; // a newer open or group switch won
   state.loadingThread = null;
   if (state.removedThreads.has(id)) return; // archived or deleted meanwhile
-  if (!data) {
-    // Failed: what arrived meanwhile still applies to this thread's view if it's open (a
-    // resync); otherwise it waits for the next load of this thread.
-    if (state.thread && state.thread.thread.id === id) drainPending();
+  if (!data || (conn !== null && conn !== state.conn)) {
+    if (state.thread?.thread.id === id) drainPending();
     return;
   }
+
   const box = $("messages");
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  const keepTop = box.scrollTop;
-  if (!state.thread || state.thread.thread.id !== id) $("rename-form").hidden = true;
+  const boxTop = box.getBoundingClientRect().top;
+  const anchor = merge && Array.from($("message-list").children).find((el) =>
+    el.getBoundingClientRect().bottom > boxTop,
+  );
+  const anchorY = anchor?.getBoundingClientRect().top;
+  // The snapshot counts the whole thread, but only guarantees coverage through this page.
+  const through = data.messages.at(-1)?.seq ?? 0;
+  data.loadedSeq = merge ? Math.max(current.loadedSeq, forward ? through : 0) : through;
+  if (merge) {
+    const rows = new Map(current.messages
+      .filter((m) => !forward || !data.has_newer || m.seq <= data.loadedSeq)
+      .map((m) => [m.id, m]));
+    for (const m of data.messages) {
+      if (direction || forward || rows.has(m.id)) rows.set(m.id, m);
+    }
+    data.messages = [...rows.values()].sort((a, b) => a.seq - b.seq);
+    data.blobs = { ...current.blobs, ...data.blobs };
+    if (direction !== "older") data.has_older = current.has_older;
+    data.has_newer = data.latest_seq > (data.messages.at(-1)?.seq ?? 0);
+  }
+  // Loading older messages keeps following live, including frames that raced that snapshot.
+  data.follow = !data.has_newer || (direction === "older" && current.follow);
+  if (!current) $("rename-form").hidden = true;
   if (!state.people || state.people.thread !== id) state.people = null;
+  if (!merge) state.rangeView = { since, until, showAll: latest && state.rangeView.showAll, mark: !highlight };
+  const previousRev = state.viewRev;
   state.thread = data;
+  state.viewSeen.clear();
   state.viewRev = data.rev ?? 0;
-  loadPeople(); // before the raced messages are drained, so they count on top of it
+  if (!merge || resync || state.viewRev !== previousRev) loadPeople(); // before raced messages
   state.freshThreads.delete(id);
   history.replaceState(null, "", `#${encodeURIComponent(state.group)}/${encodeURIComponent(id)}`);
   showOnly("thread-view");
   renderThreadHead();
-  renderMessages();
+  renderMessages(merge ? current.messages : null);
   renderThreads();
   setTab(state.tab);
-  drainPending(); // live messages and summaries that raced the export
-  if (!resync || state.rangeView.thread !== id) state.rangeView = { thread: id, showAll: false, mark: !highlight };
-  const first = applyRange();
-  if (highlight) {
-    const el = document.querySelector(`[data-msg="${CSS.escape(highlight)}"]`);
-    if (el) {
-      el.scrollIntoView({ block: "center" });
-      el.classList.add("flash");
-      setTimeout(() => el.classList.remove("flash"), 2000);
-    }
-  } else if (resync && !nearBottom) {
-    box.scrollTop = keepTop;
-  } else if (first && state.rangeView.mark && !state.rangeView.showAll) {
-    // a time filter: land on where the range starts; what came before is still there
-    box.querySelector(`[data-msg="${CSS.escape(first.id)}"]`)?.scrollIntoView({ block: "start" });
+  drainPending();
+  applyRange();
+  const focus = data.messages.find((m) => m.seq === data.focus_seq);
+  if (!merge && focus) {
+    const el = box.querySelector(`[data-msg="${CSS.escape(focus.id)}"]`);
+    el.scrollIntoView({ block: highlight ? "center" : "start" });
+    if (highlight) flash(el, "flash", 2000);
+  } else if (anchor?.dataset.msg && (!resync || !nearBottom || !current.follow)) {
+    const el = box.querySelector(`[data-msg="${CSS.escape(anchor.dataset.msg)}"]`);
+    if (el) box.scrollTop += el.getBoundingClientRect().top - anchorY;
   } else {
     box.scrollTop = box.scrollHeight;
   }
 }
 
-// The open thread under the list's time filter. Nothing is hidden: the message before
-// a range is often the one that explains it. Messages outside it are dimmed, a banner counts
-// those inside, and the first inside is marked (unless a specific message was asked for). "Show
-// all" undoes the dimming and the mark for this thread, not the list's filter. Returns the
-// first message in the range.
+function rangeOn() {
+  const { since, until, showAll } = state.rangeView;
+  return Boolean(state.thread?.range) && !showAll
+    && since === state.threadFilter.since && until === state.threadFilter.until;
+}
+
+function markMessage(el, m, on) {
+  el.classList.toggle("out-of-range", on && !inRange(m.created_at));
+  el.classList.toggle("range-start", on && state.rangeView.mark && m.seq === state.thread.range.first_seq);
+}
+
 function applyRange() {
+  const on = rangeOn();
+  state.thread?.messages.forEach((m, i) => markMessage($("message-list").children[i], m, on));
+  renderRangeBanner(on);
+}
+
+function renderRangeBanner(on) {
   const banner = $("range-banner");
   const f = state.threadFilter;
-  const on = Boolean(state.thread) && timeFiltered(f) && !state.rangeView.showAll;
-  const box = $("messages");
-  let first = null, n = 0;
-  for (const m of state.thread ? state.thread.messages : []) {
-    const hit = inRange(m.created_at);
-    if (hit) {
-      n += 1;
-      first = first || m;
-    }
-    const el = box.querySelector(`[data-msg="${CSS.escape(m.id)}"]`);
-    if (!el) continue;
-    el.classList.toggle("out-of-range", on && !hit);
-    el.classList.toggle("range-start", on && state.rangeView.mark && m === first);
-  }
   if (!on) {
     banner.hidden = true;
-    return null;
+    return;
   }
   const span = f.since && f.until ? `between ${fmtTime(f.since)} and ${fmtTime(f.until)}`
     : f.since ? `since ${fmtTime(f.since)}` : `until ${fmtTime(f.until)}`;
-  const total = state.thread.messages.length;
-  fill(banner, h("span", { id: "range-count" }, `${n} of ${total} message${total === 1 ? "" : "s"} ${span}`),
+  const { count, total } = state.thread.range;
+  fill(banner, h("span", { id: "range-count" }, `${count} of ${total} message${total === 1 ? "" : "s"} ${span}`),
     h("button", { type: "button", class: "link", id: "range-show-all", onclick: () => {
       state.rangeView.showAll = true;
       applyRange();
     } }, "show all"));
   banner.hidden = false;
-  return first;
 }
 
 function renderThreadHead() {
@@ -628,10 +668,41 @@ function saveFile(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function renderMessages() {
+function renderMessages(previous) {
   const msgs = state.thread.messages;
-  const box = $("messages");
-  box.replaceChildren(...(msgs.length ? msgs.map(messageEl) : [h("p", { class: "hint" }, "No messages.")]));
+  const box = $("message-list");
+  const existing = new Map(previous?.map((m, i) => [m.id, { m, el: box.children[i] }]));
+  const fragment = document.createDocumentFragment();
+  for (const m of msgs) {
+    const old = existing.get(m.id);
+    const reuse = old && old.m.from_retired === m.from_retired && old.m.to_retired === m.to_retired;
+    fragment.append(reuse ? old.el : messageEl(m));
+  }
+  if (!msgs.length) fragment.append(h("p", { class: "hint" }, "No messages."));
+  box.replaceChildren(fragment);
+  renderMessageNavigation();
+}
+
+function renderMessageNavigation() {
+  $("older-messages").hidden = !state.thread.has_older;
+  $("newer-messages").hidden = !state.thread.has_newer;
+  $("latest-messages").hidden = !state.thread.has_newer;
+}
+
+async function fillLiveBlobs(m, article) {
+  const pending = m.refs.filter((id) => !(id in state.thread.blobs));
+  if (!pending.length) return;
+  const gen = state.gen;
+  const metas = await Promise.all(pending.map((id) =>
+    guarded(() => api(`/v1/admin/blobs/${encodeURIComponent(id)}/meta`)),
+  ));
+  if (gen !== state.gen || !article.isConnected || state.thread?.thread.id !== m.thread) return;
+  for (const [i, meta] of metas.entries()) if (meta) state.thread.blobs[pending[i]] = meta;
+  const refs = article.querySelector(".refs");
+  const missing = new Set(pending);
+  for (const [i, id] of m.refs.entries()) {
+    if (missing.has(id) && state.thread.blobs[id]) refs.children[i].replaceWith(blobEl(id, state.thread.blobs[id]));
+  }
 }
 
 function appendMessage(m) {
@@ -639,21 +710,44 @@ function appendMessage(m) {
     state.pendingMsgs.push(m);
     return;
   }
-  if (!state.thread || state.thread.thread.id !== m.thread) return;
-  if (state.thread.messages.some((x) => x.id === m.id)) return;
-  const nearBottom = $("messages").scrollHeight - $("messages").scrollTop - $("messages").clientHeight < 80;
-  m.from_retired = false;
-  m.to_retired = false;
-  state.thread.messages.push(m);
+  const t = state.thread;
+  if (!t || t.thread.id !== m.thread || state.viewSeen.has(m.seq)) return;
+  const count = m.seq > t.latest_seq;
+  const display = m.seq > t.loadedSeq && (t.follow || m.seq < t.messages.at(-1)?.seq);
+  if (!count && !display) return;
+  if (count) state.viewSeen.add(m.seq);
   bumpPeople(m);
-  if (m.refs && m.refs.some((id) => !(id in (state.thread.blobs || {})))) {
-    openThread(m.thread, null, { resync: true }); // new blobs: reload for their metadata
-    return;
+  const on = rangeOn();
+  let changedStart = false;
+  if (count && t.range && state.rangeView.since === state.threadFilter.since && state.rangeView.until === state.threadFilter.until) {
+    t.range.total += 1;
+    if (inRange(m.created_at)) {
+      t.range.count += 1;
+      if (t.range.first_seq === null || m.seq < t.range.first_seq) {
+        t.range.first_seq = m.seq;
+        changedStart = true;
+      }
+    }
   }
-  if (state.thread.messages.length === 1) $("messages").replaceChildren();
-  $("messages").append(messageEl(m));
-  applyRange();
-  if (nearBottom) $("messages").scrollTop = $("messages").scrollHeight;
+  if (display) {
+    const box = $("messages"), list = $("message-list");
+    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    const i = t.messages.findLastIndex((x) => x.seq <= m.seq) + 1;
+    if (t.messages[i - 1]?.seq === m.seq) return;
+    if (!t.messages.length) list.replaceChildren();
+    t.messages.splice(i, 0, m);
+    const el = messageEl(m);
+    list.insertBefore(el, list.children[i] || null);
+    markMessage(el, m, on);
+    if (t.follow && t.has_newer && m.seq >= t.latest_seq) {
+      t.has_newer = false;
+      renderMessageNavigation();
+    }
+    if (m.refs?.length) fillLiveBlobs(m, el);
+    if (nearBottom) box.scrollTop = box.scrollHeight;
+  }
+  if (changedStart) applyRange();
+  else renderRangeBanner(on);
   if (state.tab === "events") loadEvents();
 }
 
@@ -1863,7 +1957,7 @@ function selKinds(sel) {
 // It replaces the whole filter, status included, and Explore always passes the window the
 // thing was counted in, so a link never lands on an empty list.
 function gotoThreads({ thread = null, msg = null, agents = [], match = "any", kinds = [], since = null, until = null } = {}) {
-  replaceThreadFilter({ status: "", agents: [...agents], match, kinds: [...kinds], since, until });
+  replaceThreadFilter({ status: "", agents: [...agents], match, kinds: [...kinds], since, until }, { navigate: !thread });
   showPage("threads");
   loadThreads();
   if (thread) openThread(thread, msg);
@@ -2657,7 +2751,10 @@ function stopStream() {
 async function resync(gen, conn = null) {
   const current = () => gen === state.gen && (conn === null || conn === state.conn);
   await Promise.all([loadThreads(gen, conn), loadAgents(gen, conn)]);
-  if (current() && state.thread) await openThread(state.thread.thread.id, null, { resync: true });
+  if (current() && state.loadingThread && !state.loadingResync) await state.threadLoad;
+  if (current() && state.thread && (!state.loadingThread || state.loadingResync)) {
+    await openThread(state.thread.thread.id, null, { resync: true, conn });
+  }
   // A (re)connect: refetch the aggregate before the stream's buffered frames are replayed.
   if (current() && state.page === "explore") await loadExplore();
   return current();
@@ -2717,7 +2814,7 @@ function applyThreadsFrame(frame) {
       state.threads.delete(id);
     }
     const open = state.thread ? state.thread.thread.id : state.loadingThread;
-    if (open && payload.threads.includes(open)) closeThread(); // also cancels its export
+    if (open && payload.threads.includes(open)) closeThread(); // also cancels its snapshot
     else renderThreads();
   } else if (event === "thread") {
     noteThreadEvent(payload.id);
@@ -2771,7 +2868,7 @@ function applyThreadFrame(t) {
   else scheduleThreadsReload();
 }
 
-// Apply what raced the open thread's export: messages (deduped by id), then summaries newer
+// Apply what raced the open thread's snapshot: messages, then summaries newer
 // than what it shows, by rev.
 function drainPending() {
   const msgs = state.pendingMsgs, frames = state.pendingThreadFrames;
@@ -2910,6 +3007,9 @@ function wire() {
   $("search-agent").addEventListener("change", () => runSearch());
   $("search-close").addEventListener("click", () => (state.thread ? showOnly("thread-view") : showOnly("empty")));
   $("tab-messages").addEventListener("click", () => setTab("messages"));
+  $("older-messages").addEventListener("click", () => openThread(state.thread.thread.id, null, { direction: "older" }));
+  $("newer-messages").addEventListener("click", () => openThread(state.thread.thread.id, null, { direction: "newer" }));
+  $("latest-messages").addEventListener("click", () => openThread(state.thread.thread.id, null, { latest: true }));
   $("tab-events").addEventListener("click", () => setTab("events"));
   $("export-md").addEventListener("click", () => exportThread("md"));
   $("export-json").addEventListener("click", () => exportThread("json"));

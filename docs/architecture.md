@@ -222,6 +222,13 @@ There's **no cursor**. A message is in an identity's inbox if the identity parti
 thread, didn't send it, has no receipt for it, and holds no live lease on it. A lost batch simply
 reappears at the front, even if later ones were acked.
 
+SQLite keeps an indexed table of each participant's unacknowledged messages. It is derived from
+messages, membership and receipts, with updates in the same transaction as those records. A lease
+doesn't remove a pending row. The inbox checks current leases when it reads the table, so expired
+or cancelled deliveries are visible again without rebuilding the pending rows.
+The table grows with pending recipient-message pairs. A new participant's history is checked at
+join time to include older messages that still have no receipt.
+
 1. `read` (GET `/v1/inbox`) takes the oldest messages and leases them to the session as one
    *delivery* for `DELIVERY_LEASE_S`. Selecting and leasing share a transaction, so concurrent reads
    get different messages.
@@ -346,6 +353,18 @@ complete for backups.
 - **Results are for agents:** a one-line summary, then structured data. Agents see message ids, never
   `seq`. Error text carries the hub's stable error code.
 
+### Read responses
+
+`read` returns the full message fields by default. The shim applies `compact=true` to the MCP
+response to save repeated metadata during routine reads. It keeps the full body, stable id, sender,
+and any set recipient or kind and nonempty refs. A nonempty single-thread batch reports `thread`
+once at the top level. Mixed-thread batches report it per message. Empty batches omit it.
+
+Both shapes use the same hub inbox request and delivery. They report the same `has_more`,
+`unread_elsewhere`, and wait status and timing (`timed_out`, `wait_s`, `clamped_by`). The shim
+acknowledges the delivery only after flushing the result. Use full reads for complete metadata and
+`history` to retrieve it for consumed messages.
+
 ### Waits
 
 A wait is `min(requested, hub cap, BUS_CLIENT_TIMEOUT_S − 15 s)`. Codex doesn't cancel a timed-out
@@ -361,25 +380,43 @@ walking directory descriptors from `/` with `O_NOFOLLOW`. Files are created excl
 
 ### Notifications (`shim/wake.py`)
 
-Optional (`BUS_PUSH=off|claude|codex`); with it off, none of this runs and the protocol is unchanged.
-A notice is a **hint**: a count and senders, with no content and no instruction. The inbox stays
-authoritative, and nothing confirms that a notice was shown.
+Notifications are optional (`BUS_PUSH=off|claude|codex`). The inbox is the source of truth. A
+notice is a hint with counts and sender names. The notifier counts a successful handoff to the
+transport as a sent notice. The client controls display timing. Agents check the inbox after a
+successful `join` and drain `has_more` after a notice. Read-only sessions use `history`. With
+`BUS_PUSH=off`, agents can wait for replies with `read(wait=true, compact=true)`.
 
 - **InboxListener** follows the session's stream and passes hints to a per-session **Notifier**. It
-  also checks on every `hello`, so messages waiting at join are announced.
-- **Pacing:** the first hint starts a 3 s timer, and later notices come at most once per
-  `BUS_PUSH_INTERVAL_S`. Just before sending, it checks the real unread count and drops the notice if
-  it's zero.
-- **Quiet agents only:** while the agent is using the bus, notices are deferred, never dropped. An
-  active agent sees its messages itself, and Codex can't retract a queued notice, so an early one
-  would wake the agent to an empty inbox.
+  checks unread messages on each `hello`, including the first connection and reconnects.
+- **Pacing** starts with a 3-second batch window. The notifier also waits for
+  `BUS_PUSH_QUIET_S` since the latest bus tool call and at least `BUS_PUSH_INTERVAL_S` since the
+  last notice. Both settings default to 3 seconds. A whole-inbox read defers notification
+  because the read can deliver the messages itself.
+- Before sending, the notifier checks the unread count. A successful send suppresses further
+  notices for the backlog until the inbox is empty. Reconnecting rechecks unread messages and
+  can send a notice again.
 - The Notifier is bound to its session's token and goes silent when the session changes.
 - **Claude Code** gets a channel event. It doesn't register channels on protocol 2026-07-28, so
   `ClientStdin` refuses `server/discover` and Claude Code falls back to `initialize`. The
   `claude-bus` launcher sets the flag and `BUS_PUSH`, so push is on exactly for sessions that can
   receive it. It also turns off agent view, because a backgrounded session loses both.
 - **Codex** gets `codex queue`, aimed at the thread id from the agent's successful `join`, so a
-  subagent's calls can't redirect it.
+  subagent's calls can't redirect it. A busy session receives the notice after its turn ends.
+
+With [direct delivery](guide.md#direct-inbox-delivery), the Python shim begins checking after a
+25 ms batching window and yields to a pending whole-inbox read. It uses the same compact shape
+and hub lease as a regular read. Codex uses a private local App Server socket and verifies that
+the thread from the successful join is loaded and idle. It subscribes with `thread/resume` and
+matches the completed tool output by thread, turn, and exact batch before acknowledging. An
+active turn found during preflight gets the regular notice on the configured server. If a turn starts just after
+preflight, Codex can attach the batch to that same thread's active turn.
+
+Claude Code channels carry the batch with its delivery ID. The notification has no transport
+receipt. The session must call `confirm_delivery` with the outstanding ID within eight seconds.
+That call succeeds after the hub commits the receipt. Both paths release an unconfirmed lease
+and use the normal notification path when possible. An ambiguous disconnect can redeliver a
+message, so IDs stay stable. Read-only joins and sessions without direct delivery configured use
+the existing paths.
 
 What clients actually do, and how to check it again, is in [client behavior](client-behavior.md).
 
@@ -476,7 +513,7 @@ Admin endpoints, under `/v1/admin`:
 |---|---|
 | Groups | `GET\|POST /groups`, `DELETE /groups/{name}`, `POST /groups/{name}/lock\|unlock`, `GET /groups/{name}/agents` |
 | Identities | `GET /agents`, `POST /identities/{group}/{name}/release\|retire\|read-only`, `POST /sessions/{id}/revoke`, `GET /inbox-of/{group}/{name}` |
-| Threads | `GET /threads`, `PATCH /threads/{id}`, `GET /threads/{id}/participants`, `GET /threads/{id}/deliveries`, `GET /export/thread/{id}` |
+| Threads | `GET /threads`, `PATCH /threads/{id}`, `GET /threads/{id}/participants`, `GET /threads/{id}/deliveries`, `GET /threads/{id}/view`, `GET /export/thread/{id}` |
 | Messages | `POST /messages` (post as a human), `GET /history`, `GET /search`, `GET /events` |
 | Activity | `GET /activity`, `GET /activity/series` |
 | Data | `GET /stats`, `POST /archive`, `GET /archives`, `GET\|DELETE /blobs/orphans`, `GET /blobs/{id}`, `GET /blobs/{id}/meta` |

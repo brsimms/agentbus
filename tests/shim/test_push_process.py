@@ -11,7 +11,7 @@ import httpx
 from agentbus.proof import compute_proof
 from tests.hubproc import running_hub
 from tests.shim.harness import SECRETS
-from tests.shim.test_shim_process import RawShim, shim_env, wait_for
+from tests.shim.test_shim_process import RawShim, db, shim_env, wait_for
 
 PEER_SECRET = SECRETS["container"]
 
@@ -43,7 +43,9 @@ def test_claude_push(tmp_path: Path):
              "clientInfo": {"name": "claude-code", "version": "0"}},
         )  # fmt: skip
         assert init["result"]["capabilities"]["experimental"] == {"claude/channel": {}}
-        assert "Notifications are on" in init["result"]["instructions"]
+        instructions = init["result"]["instructions"]
+        assert "After joining, check your inbox once" in instructions
+        assert "keep reading while `has_more` is true" in instructions
         shim.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         resp = shim.request("tools/call", {"name": "join", "arguments": {"name": "developer"}})
         assert "notifications: on (claude)" in resp["result"]["content"][0]["text"]
@@ -55,27 +57,34 @@ def test_claude_push(tmp_path: Path):
         lead.post("/v1/messages", json={"body": "secret plan", "to": "developer"})
         wait_for(lambda: notices(shim), timeout=8)
         first = notices(shim)[0]["params"]
-        t_first = time.monotonic()
         assert first == {"content": "agentbus: 1 unread message, latest from lead",
                          "meta": {"unread": "1"}}  # fmt: skip
-        assert "secret plan" not in json.dumps(notices(shim))  # no content in notices
+        assert "secret plan" not in json.dumps(notices(shim))
 
-        # two more right away: one aggregated notice, no sooner than the interval
         t = lead.get("/v1/threads").json()[0]["id"]
-        lead.post("/v1/messages", json={"body": "two", "thread": t})
-        lead.post("/v1/messages", json={"body": "three", "thread": t})
+        lead.post("/v1/messages", json={"body": "two", "thread": t}).raise_for_status()
+        lead.post("/v1/messages", json={"body": "three", "thread": t}).raise_for_status()
+        time.sleep(3.4)  # no second notice for the unread batch, even after debounce and cooldown
+        assert len(notices(shim)) == 1
+
+        def receipt_count():
+            with db(tmp_path) as conn:
+                return conn.execute("SELECT count(*) FROM receipts").fetchone()[0]
+
+        assert len(shim.call("read", compact=True)["messages"]) == 3
+        wait_for(lambda: receipt_count() == 3)
+        lead.post("/v1/messages", json={"body": "four", "thread": t}).raise_for_status()
+        lead.post("/v1/messages", json={"body": "five", "thread": t}).raise_for_status()
         wait_for(lambda: len(notices(shim)) == 2, timeout=8)
-        assert time.monotonic() - t_first >= 1.5
         assert notices(shim)[1]["params"]["content"] == (
-            "agentbus: 3 unread messages, latest from lead"
+            "agentbus: 2 unread messages, latest from lead"
         )
 
-        # read everything; a message that's read before its notice is due gets no notice
-        shim.call("read")
-        time.sleep(2.2)  # past the interval
-        lead.post("/v1/messages", json={"body": "four", "thread": t})
-        shim.call("read")  # within the 3 s debounce
-        time.sleep(4)
+        assert len(shim.call("read", compact=True)["messages"]) == 2
+        wait_for(lambda: receipt_count() == 5)
+        lead.post("/v1/messages", json={"body": "six", "thread": t}).raise_for_status()
+        assert len(shim.call("read", compact=True)["messages"]) == 1
+        time.sleep(3.4)
         assert len(notices(shim)) == 2
 
         shim.proc.stdin.close()  # type: ignore[union-attr]

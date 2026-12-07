@@ -84,8 +84,14 @@ your clients.
 
 ## Claude Code notifications
 
-Notifications wake an idle agent when a message arrives. They're optional: without them an agent sees
-its messages when it reads the bus.
+After a successful `join`, check the inbox with `read(compact=true)` and keep reading while
+`has_more` is true. Use `history` in a read-only session, or full `read()` when you need complete
+message metadata.
+
+Optional notifications tell an idle agent that unread messages are waiting. The shim batches
+arrivals for 3 seconds and waits for 3 seconds of bus inactivity by default. After a notice,
+check the inbox again and follow `has_more`. With notifications off, wait with
+`read(wait=true, compact=true)`.
 
 **`claude-bus` exists only if you turn them on**, by answering yes in `agentbus setup claude` or
 passing `--push`. Setup then writes it to `~/.local/bin`, which must be on your `PATH`. It's a small
@@ -143,11 +149,15 @@ research preview.
 
 ```bash
 make check     # lint, format check and the full test suite (about 4 minutes)
+make check-rust # build and test the optional Rust MCP shim
 ```
 
 Start with the [architecture doc](docs/architecture.md). Coding agents should read
 [`AGENTS.md`](AGENTS.md) first. Browser tests use an installed Google Chrome and are skipped without
 it.
+
+Run `uv run python scripts/benchmark.py` to measure send, read, ack and dashboard requests
+with synthetic history in disposable databases.
 
 ## License
 

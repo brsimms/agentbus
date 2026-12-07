@@ -77,15 +77,22 @@ def test_recorded_handshake_still_works(tmp_path: Path, name: str):
                 responses[f["id"]]["result"] for f in fixture["frames"]
                 if f.get("method") == "server/discover" and "result" in responses[f["id"]]
             )  # fmt: skip
-        assert "agentbus connects you to other agents" in result["instructions"]
+        instructions = result["instructions"]
+        assert "agentbus connects you to other agents" in instructions
+        assert "read(compact=true)" in instructions
+        assert "timestamps or full metadata" in instructions
+        assert "batch thread" in instructions
         assert "tools" in result["capabilities"]
         channel = result["capabilities"].get("experimental", {}).get("claude/channel")
         assert (channel is not None) == (fixture["push"] == "claude")
 
         tools = {
-            t["name"] for t in responses[by_method(fixture, "tools/list")["id"]]["result"]["tools"]
+            t["name"]: t
+            for t in responses[by_method(fixture, "tools/list")["id"]]["result"]["tools"]
         }
-        assert tools >= TOOLS
+        assert tools.keys() >= TOOLS
+        compact = tools["read"]["inputSchema"]["properties"]["compact"]
+        assert compact["type"] == "boolean" and compact["default"] is False
 
         call = by_method(fixture, "tools/call")
         joined = responses[call["id"]]["result"]
@@ -94,20 +101,37 @@ def test_recorded_handshake_still_works(tmp_path: Path, name: str):
         summary = joined["content"][0]["text"]
         assert ("notifications: on" in summary) == (fixture["push"] != "off")
 
+        group = call["params"]["arguments"]["group"]
+        proof = compute_proof(SECRETS["container"], group, "peer")
+        with httpx.Client(base_url=hub.url) as http:
+            peer = http.post("/v1/join", json={"group": group, "name": "peer", "proof": proof})
+            peer.raise_for_status()
+            name = joined["structuredContent"]["name"]
+            sent = http.post(
+                "/v1/messages",
+                json={"body": "hi", "to": name},
+                headers={"Authorization": f"Bearer {peer.json()['session_token']}"},
+            )
+            sent.raise_for_status()
         if fixture["push"] == "codex":
             # the shim learned the Codex session id from the recorded join's _meta
             thread_id = call["params"]["_meta"]["threadId"]
-            http = httpx.Client(base_url=hub.url)
-            group = call["params"]["arguments"]["group"]
-            proof = compute_proof(SECRETS["container"], group, "peer")
-            tok = http.post(
-                "/v1/join", json={"group": group, "name": "peer", "proof": proof}
-            ).json()["session_token"]
-            http.post(
-                "/v1/messages", json={"body": "hi", "to": call["params"]["arguments"]["name"]},
-                headers={"Authorization": f"Bearer {tok}"},
-            )  # fmt: skip
             wait_for(log.exists, timeout=10)
             assert f"--thread|{thread_id}|" in log.read_text()
+
+        # Keep the captured client's metadata, including the inline protocol version when used.
+        read_id = call["id"] + 1
+        read = call | {
+            "id": read_id,
+            "params": call["params"] | {"name": "read", "arguments": {"compact": True}},
+        }
+        result = replay(shim, [read])[read_id]["result"]
+        assert not result.get("isError"), result
+        data = result["structuredContent"]
+        assert data["thread"] == sent.json()["thread"]
+        assert data["messages"] == [
+            {"id": sent.json()["message_id"], "from": "peer", "to": name, "body": "hi"}
+        ]
+        assert json.loads(result["content"][1]["text"]) == data
         shim.proc.stdin.close()  # type: ignore[union-attr]
         assert shim.finish()[0] == 0

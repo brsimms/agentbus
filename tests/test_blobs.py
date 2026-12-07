@@ -205,7 +205,7 @@ def test_migrates_v1_database(tmp_path: Path):
     db = Database(path)
     db.migrate()
     conn = db.conn()
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 4
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     row = conn.execute("SELECT id, name FROM blobs").fetchone()
     assert (row["id"], row["name"]) == ("b_1", None)
     cols = [r["name"] for r in conn.execute("PRAGMA table_info(deliveries)")]

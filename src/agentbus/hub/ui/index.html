@@ -106,7 +106,12 @@
         </div>
       </div>
       <div id="range-banner" class="range-banner" hidden></div>
-      <div id="messages" class="messages" role="tabpanel" aria-label="Messages"></div>
+      <div id="messages" class="messages" role="tabpanel" aria-label="Messages">
+        <button id="older-messages" class="ghost" type="button" hidden>Load older messages</button>
+        <div id="message-list"></div>
+        <button id="newer-messages" class="ghost" type="button" hidden>Load newer messages</button>
+        <button id="latest-messages" class="ghost" type="button" hidden>Jump to latest</button>
+      </div>
       <div id="events" class="events" role="tabpanel" aria-label="Events" hidden></div>
       <form id="post-form" class="post">
         <div class="post-row">

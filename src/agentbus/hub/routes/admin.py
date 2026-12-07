@@ -2,7 +2,7 @@
 views of any group (threads, history, search, export, events, an identity's pending inbox)."""
 
 from dataclasses import asdict
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Header, Query
 from fastapi.responses import PlainTextResponse, Response
@@ -324,6 +324,31 @@ def export_thread(
     if format == "json":
         return data
     return PlainTextResponse(viewing.render_markdown(data), media_type="text/markdown")
+
+
+@router.get("/threads/{thread_id}/view")
+def thread_view(
+    thread_id: str,
+    hub: HubDep,
+    before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
+    after: Annotated[int | None, Query(ge=0, le=2**63 - 1)] = None,
+    around: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    focus: Literal["range"] | None = None,
+) -> dict:
+    """A bounded dashboard snapshot, with cursors in message commit order."""
+    since_ts, until_ts = activity.time_range(since, until, hub.repo.now())
+    with hub.db.snapshot() as c:
+        data = viewing.thread_view(
+            hub, _viewer(hub, None, thread_id), thread_id, before=before, after=after,
+            around=around, since=since_ts, until=until_ts if until is not None else None,
+            focus_range=focus == "range",
+        )  # fmt: skip
+        data["rev"] = c.execute(f"SELECT {THREAD_REV.format(t='?')}", (thread_id,) * 2).fetchone()[
+            0
+        ]
+    return data
 
 
 @router.get("/events")

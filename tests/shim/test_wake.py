@@ -1,4 +1,4 @@
-"""Push wake-ups, unit level: aggregation, the rate limit, dropping notices
+"""Push wake-ups, unit level: aggregation, unread batches, dropping notices
 for messages already read, and the handshake adapter."""
 
 import asyncio
@@ -54,19 +54,65 @@ async def test_burst_is_one_notice():
     await n.aclose()
 
 
-async def test_at_most_one_notice_per_interval():
-    n, hub, delivered = make(interval=0.4)
+async def test_notices_resume_after_the_inbox_drains_and_respect_the_interval():
+    n, hub, delivered = make(interval=0.35)
     hub.unread = {"t1": 1}
     n.hint({"from": "lead"})
     await asyncio.sleep(0.1)
     assert len(delivered) == 1
-    hub.unread = {"t1": 2}
+    hub.unread = {"t1": 3}
     n.hint({"from": "w1"})
+    n.update_unread(3, 0)
+    await asyncio.sleep(0.08)
+    assert len(delivered) == 1
+
+    n.update_unread(0, 0)
+    hub.unread = {"t2": 1}
     n.hint({"from": "w2"})
+    await asyncio.sleep(0.08)
+    assert len(delivered) == 1  # cooldown also covers a new batch
+    await asyncio.sleep(0.25)
+    assert [t for t, _ in delivered] == [
+        "agentbus: 1 unread message, latest from lead",
+        "agentbus: 1 unread message, latest from w2",
+    ]
+    await n.aclose()
+
+
+async def test_unread_delivery_remains_one_batch_even_after_cooldown():
+    n, hub, delivered = make(interval=0.05)
+    hub.unread = {"t1": 1}
+    n.hint({"from": "lead"})
+    await asyncio.sleep(0.12)
+    assert len(delivered) == 1
+    hub.unread = {"t1": 3}
+    n.hint({"from": "w1"})
+    n.update_unread(3, 0)
     await asyncio.sleep(0.15)
-    assert len(delivered) == 1  # still inside the interval: held back, aggregated
-    await asyncio.sleep(0.3)
-    assert [t for t, _ in delivered][1] == "agentbus: 2 unread messages, latest from w1, w2"
+    assert len(delivered) == 1 and hub.checks == 1
+    await n.aclose()
+
+
+async def test_reconnect_rechecks_backlog_after_potentially_missing_a_drain():
+    n, hub, delivered = make(interval=0.05)
+    hub.unread = {"t1": 1}
+    n.check()
+    await asyncio.sleep(0.12)
+    n.check()
+    await asyncio.sleep(0.12)
+    assert len(delivered) == 2 and hub.checks == 2
+    await n.aclose()
+
+
+async def test_released_messages_from_membership_or_lease_can_start_first_notice():
+    n, hub, delivered = make()
+    n.update_unread(2, 2)
+    await asyncio.sleep(0.12)
+    assert hub.checks == 0
+    hub.unread = {"t1": 2}
+    n.update_unread(2, 0)
+    await asyncio.sleep(0.12)
+    assert delivered == [("agentbus: 2 unread messages", {"unread": "2"})]
     await n.aclose()
 
 
@@ -190,8 +236,8 @@ async def test_codex_thread_id_is_learned_from_tool_calls(meta):
     assert seen == [("01a1-thread", "join", 3)]
 
 
-async def test_hint_during_delivery_gets_a_follow_up():
-    """A hint arriving while a notice is being sent must not be lost."""
+@pytest.mark.parametrize("drained", [False, True])
+async def test_hint_during_delivery_only_follows_up_on_a_new_batch(drained):
     n, hub, delivered = make(interval=0.3)
     gate = asyncio.Event()
     inner = n.deliver
@@ -204,14 +250,16 @@ async def test_hint_during_delivery_gets_a_follow_up():
     hub.unread = {"t1": 1}
     n.hint({"from": "first"})
     await asyncio.sleep(0.1)  # the first notice is now blocked in delivery
-    hub.unread = {"t1": 1}  # first was read, a second arrived
+    if drained:
+        n.update_unread(0, 0)
+    hub.unread = {"t1": 1 if drained else 2}
     n.hint({"from": "second"})
     gate.set()
     await asyncio.sleep(0.6)  # past the interval
-    assert [t for t, _ in delivered] == [
-        "agentbus: 1 unread message, latest from first",
-        "agentbus: 1 unread message, latest from second",
-    ]
+    expected = ["agentbus: 1 unread message, latest from first"]
+    if drained:
+        expected.append("agentbus: 1 unread message, latest from second")
+    assert [t for t, _ in delivered] == expected
     await n.aclose()
 
 
@@ -335,7 +383,7 @@ async def test_external_session_end_stops_an_in_flight_notice():
             await asyncio.sleep(0.1)  # the hello's unread check is now in flight
             yield "error", {"error": "session_ended"}
 
-    await Scripted(hub, n, "tok").run()  # returns on the error frame
+    await Scripted(hub, n, "tok", "reader").run()  # returns on the error frame
     assert hub.checks == 1  # the check really was in flight
     gate.set()
     await asyncio.sleep(0.1)
@@ -425,3 +473,38 @@ async def test_activity_during_the_check_still_notifies_once_quiet_if_unread():
     await asyncio.sleep(0.4)
     assert delivered == [("agentbus: 1 unread message, latest from lead", {"unread": "1"})]
     await n.aclose()
+
+
+async def test_listener_rearms_only_from_own_delivery_events():
+    from agentbus.shim.wake import InboxListener
+
+    n, hub, delivered = make(interval=0.05)
+    hub.token = n.token = "tok"
+    hub.unread = {"first": 1}
+
+    class Scripted(InboxListener):
+        async def _events(self):
+            yield "hello", {}
+            await asyncio.sleep(0.12)
+            assert len(delivered) == 1
+            yield "delivery", {"identity": "someone-else", "unread": 0, "leased": 0}
+            yield "inbox", {"from": "peer"}
+            await asyncio.sleep(0.12)
+            assert len(delivered) == 1
+
+            yield "delivery", {"identity": "reader", "unread": 0, "leased": 0}
+            hub.unread = {"new": 1}
+            yield "delivery", {"identity": "reader", "unread": 1, "leased": 0}
+            yield "inbox", {"from": "peer"}
+            await asyncio.sleep(0.12)
+            assert len(delivered) == 2
+            yield "error", {"error": "session_ended"}
+
+    try:
+        await Scripted(hub, n, "tok", "reader").run()
+        assert [t for t, _ in delivered] == [
+            "agentbus: 1 unread message",
+            "agentbus: 1 unread message, latest from peer",
+        ]
+    finally:
+        await n.aclose()

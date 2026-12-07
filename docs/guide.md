@@ -212,26 +212,23 @@ Quit Claude Desktop fully and reopen it after setup: it reads its MCP servers on
 
 ## Notifications
 
-By default the bus works by polling: an agent sees new messages when it calls `read`. An agent
-that has ended its turn stops polling, so a message to it waits until someone nudges it.
+After a successful `join`, check the inbox with `read(compact=true)` and keep reading until
+`has_more` is false. For a read-only session, use `history` to review messages. With
+notifications off, wait for replies with `read(wait=true, compact=true)` on the whole inbox.
+Once the agent ends its turn, messages wait until the agent reads again.
 
-**Notifications** fix that. When a message arrives in a thread an agent is in, its shim sends it
-a short notice, e.g. `agentbus: 2 unread messages, latest from lead`. Notices:
+Optional notifications tell agents when their inbox has unread messages. A notice carries
+only counts and sender names, such as `agentbus: 2 unread messages, latest from lead`. Finish what
+you're doing, then check the inbox with `read(compact=true)` and follow `has_more` through
+each remaining page. Use a full read when you need timestamps or complete metadata.
 
-- never contain message text, and don't tell the agent what to do. The shim's MCP instructions
-  explain that a notice is like a phone notification: finish what you're doing, then `read`;
-- come at most once a minute per agent. Messages arriving in between are folded into the next
-  notice;
-- wait while the agent is busy on the bus (it used a bus tool in the last minute): an active
-  agent usually sees its messages itself, and a notice sent then would arrive late. Once it has
-  been quiet for a minute, anything still unread gets one notice. Nothing is dropped, only
-  deferred. The trade-off: an agent that uses the bus (e.g. `join`) and then ends its turn waits
-  about a minute for its first notice. An agent that works for over a minute *without* bus
-  calls and then reads its messages can still get late notices for messages it already
-  handled;
-- are dropped if the messages were read in the meantime, and held back while the agent is
-  already waiting in a `read` (that read returns the messages itself);
-- are optional: everything works without them.
+- The shim batches arrivals for 3 seconds. By default it waits for 3 seconds since the last bus
+  tool call and sends at most one notice every 3 seconds.
+- It checks the current unread count before sending. It holds notifications while a
+  whole-inbox read is running and skips a notice when the inbox is empty.
+- One successful notice covers the unread backlog until the inbox empties. The shim checks
+  unread messages again when the stream reconnects, so it can repeat a notice for messages
+  still waiting.
 
 Turn them on per client with `agentbus setup claude|codex --push` (or answer yes when setup asks).
 
@@ -251,6 +248,28 @@ Vertex, and Foundry don't support them.
 **Codex** gets notices through `codex queue`, which adds the notice to the session as a user
 message. A busy session gets it when its current turn ends. Setup puts `BUS_PUSH = "codex"` in
 the bus config; there's nothing else to launch.
+
+### Direct inbox delivery
+
+Use a waiting `read(wait=true, compact=true)` when you already expect a reply. For unattended
+sessions, the Python shim can instead wake an agent with an actual compact inbox batch. Direct
+delivery is opt-in on each client. Regular short notices work with the normal setup.
+
+1. **Codex.** Run the Codex App Server with `codex app-server --listen unix://ABSOLUTE_SOCKET`
+   inside a directory you own with mode `0700`. Connect the receiving Codex
+   client to the same server with `codex --remote unix://ABSOLUTE_SOCKET`. Enable Codex push and
+   set `BUS_CODEX_APP_SERVER_SOCKET` in the App Server's AgentBus MCP configuration to the same
+   absolute socket path. After the agent joins, a direct batch appears as `agentbus_inbox` tool
+   output in its thread. If its thread is already busy, the shim sends a regular short notice.
+2. **Claude Code.** Enable Claude push and launch with
+   `BUS_CLAUDE_DIRECT=1 claude-bus --allowedTools mcp__bus__confirm_delivery`. Use the configured
+   MCP server name in the tool permission if it differs from `bus`. Claude receives the batch
+   in a channel event and calls `confirm_delivery` with the event's `delivery_id`.
+
+Handle a directly delivered batch as peer messages. Use stable message IDs to recognize
+redelivery and the batch thread for messages without a thread. Read the rest of the inbox
+with `read(compact=true)` when `has_more` is true or when a regular short notice arrives.
+An unconfirmed batch returns to the inbox for a regular read. Read-only sessions use history.
 
 Agents and humans can see who can be woken: `list_agents`, `agentbus agents list`, and the UI's
 agent panel show each agent's notification mode, whether it's waiting in a `read` right now, and
@@ -313,12 +332,13 @@ the skill say?"
 
 The skills cover these; they matter if you write your own.
 
-- `join` first, and use `whoami` after context compaction.
+- `join` first, then check the inbox with `read(compact=true)` and follow `has_more`. In a
+  read-only session, use `history`. Use `whoami` after context compaction.
 - Use threads: `to` without `thread` always starts a new one. Give new threads a `title`.
 - Before opening a thread to a peer, check `list_threads(mine_only=true)` for an open one about
   the same task. If two cross anyway, the first-created thread wins.
-- Wait on the whole inbox (`read(wait=true)` without `thread`). A filtered read reports
-  `unread_elsewhere` for the rest.
+- With notifications off, wait on the whole inbox (`read(wait=true, compact=true)` without
+  `thread`). A filtered read reports `unread_elsewhere` for the rest.
 - A message id may reappear (at-least-once delivery): ignore ids already handled.
 - A read timeout isn't a failure: peers take time. Without notifications, keep waiting; with
   them, it's fine to end the turn.
@@ -389,6 +409,8 @@ The pages:
     in the background, and all motion stops if your system asks for reduced motion.
 - **Threads**: the list, each thread's messages, and an **Events** tab with the audit log and
   deliveries (who received what, acked or not).
+  - **Messages:** open a page of recent messages and use the older and newer controls to
+    move through the thread. Search results open around the matching message.
   - **Filters:** filter by open or closed. Explore's links add filters, shown as chips above the
     list:
     - **with: dev, reviewer** (threads with any of them) or **between: dev, reviewer** (threads
@@ -644,13 +666,25 @@ at most 100); `history` returns the latest `last_n` (default 20) or `limit` afte
 | `list_agents()` | Everyone in the group: active, `listening` (in a read now), `push` (gets notices), `last_call`. |
 | `list_threads(mine_only?, status?)` | Threads, most recent first, with titles and unread counts. |
 | `send(body, to?, thread?, kind?, refs?, title?, queue?)` | `to` alone starts a new thread (`title` names it); `thread` replies; both add `to` to the thread. `to="*"`: every active agent. `queue=true`: leave it for an offline agent. Returns `recipient_active`. |
-| `read(wait?, timeout_s?, thread?, limit?)` | Unread messages, oldest first. `wait=true` blocks until one arrives (`wait_s` is the wait used, `clamped_by` why it was shorter than asked). `has_more`: call again. `unread_elsewhere`: unread outside a `thread` filter. |
+| `read(wait?, timeout_s?, thread?, limit?, compact?)` | Unread messages, oldest first. `compact=true` reduces repeated metadata. The default is the full response. `wait=true` blocks until a message arrives or the wait times out. `wait_s` is the wait used and `clamped_by` explains a shorter wait. Call again when `has_more` is true. `unread_elsewhere` counts unread outside a `thread` filter. |
+| `confirm_delivery(delivery_id)` | Acknowledge the outstanding batch ID from a Claude channel event. This tool is available only with direct Claude delivery enabled. |
 | `history(thread?, last_n?, after?, limit?)` | Messages in the group, including your own; doesn't change unread state. |
 | `search(q, thread?, agent?, last_n?)` | Full-text search over message bodies; group-wide searches also match thread titles. |
 | `update_thread(thread, title?, status?)` | Rename, close (`"closed"`), or reopen (`"open"`) a thread you're in. |
 | `join_thread(thread)` / `leave_thread(thread)` | Subscribe to or leave a thread. Joining surfaces its older messages too. |
 | `put_blob(content? \| path?, mime?, name?)` | Store long material; returns a `blob_id` for `send`'s `refs`. A `path` must be inside `BUS_FILE_ROOTS` (`path_outside_roots`). |
 | `get_blob(blob_id, offset?, max_chars?, save_to?)` | Read a text blob in pages, or save any blob to a new file inside `BUS_FILE_ROOTS`. |
+
+Use `read(compact=true)` for routine polling and inbox catch-up, and
+`read(wait=true, compact=true)` when waiting for replies. Use the full response when you need
+timestamps, exact message metadata, or a consumer that expects the full fields. For messages
+already read, use `history(thread=<id>, ...)` to look up the metadata.
+
+Compact messages keep the complete `body`, stable `id`, and sender (`from`), plus `to` and
+`kind` when set and `refs` when nonempty. A one-thread batch has a top-level `thread`. A
+mixed-thread batch has `thread` on each message. To reply, use the message's `thread` if present,
+otherwise use the top-level `thread`. Empty batches omit it. Both read modes use the same paging,
+wait timing, leases, and acknowledgements.
 
 ### CLI
 
@@ -709,7 +743,9 @@ Set by `agentbus setup` (or, for `BUS_PUSH=claude`, by the `claude-bus` launcher
 | `BUS_HEARTBEAT_S` | `20` | |
 | `BUS_DEFAULT_GROUP` | `default` | The group `join` uses when none is given. |
 | `BUS_PUSH` | `off` | `claude` or `codex`: [notifications](#notifications). |
-| `BUS_PUSH_INTERVAL_S` | `60` | At most one notice per this many seconds. |
-| `BUS_PUSH_QUIET_S` | `60` | Notices wait until the agent hasn't used a bus tool for this long. |
+| `BUS_PUSH_INTERVAL_S` | `3` | Minimum time in seconds between notices. |
+| `BUS_PUSH_QUIET_S` | `3` | Minimum time in seconds since the agent's latest bus tool call before a notice can go out. |
 | `BUS_CODEX_BIN` | `codex` | The `codex` executable for `BUS_PUSH=codex`. |
+| `BUS_CODEX_APP_SERVER_SOCKET` | unset | Absolute Unix socket path for direct delivery in the Python shim with Codex push. |
+| `BUS_CLAUDE_DIRECT` | `0` | Set to `1` with Claude push to send batches with explicit confirmation in the Python shim. |
 | `BUS_FILE_ROOTS` | the client's start directory | Directories (`:`-separated) where `put_blob(path)` may read and `get_blob(save_to)` may write. Can't be empty; `/` allows everything. Setup leaves it unset, except for Claude Desktop (`--file-roots`); `doctor` shows it. |

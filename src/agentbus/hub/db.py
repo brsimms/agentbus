@@ -19,6 +19,48 @@ MIGRATIONS: dict[int, str] = {
     # The client's wake-up mode, and the last request that wasn't a heartbeat/stream
     4: "ALTER TABLE sessions ADD COLUMN push TEXT;\n"
     "ALTER TABLE sessions ADD COLUMN last_call TEXT;",
+    5: """
+    CREATE INDEX messages_group_created ON messages(group_id, created_at);
+
+    CREATE TABLE pending_unacked (
+        identity_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        message_seq INTEGER NOT NULL REFERENCES messages(seq) ON DELETE CASCADE,
+        PRIMARY KEY(identity_id, message_seq),
+        FOREIGN KEY(thread_id, identity_id) REFERENCES participants(thread_id, identity_id)
+            ON DELETE CASCADE
+    ) WITHOUT ROWID;
+    CREATE INDEX pending_unacked_thread ON pending_unacked(thread_id, identity_id);
+    CREATE INDEX pending_unacked_message ON pending_unacked(message_seq);
+
+    INSERT INTO pending_unacked (identity_id, thread_id, message_seq)
+    SELECT p.identity_id, m.thread_id, m.seq
+    FROM messages m JOIN participants p ON p.thread_id = m.thread_id
+    WHERE m.from_identity != p.identity_id
+      AND NOT EXISTS (SELECT 1 FROM receipts r
+                      WHERE r.message_seq = m.seq AND r.identity_id = p.identity_id);
+
+    CREATE TRIGGER pending_unacked_message_insert AFTER INSERT ON messages BEGIN
+        INSERT INTO pending_unacked (identity_id, thread_id, message_seq)
+        SELECT identity_id, new.thread_id, new.seq FROM participants
+        WHERE thread_id = new.thread_id AND identity_id != new.from_identity;
+    END;
+
+    -- Joining includes the thread's history, while receipts still apply after a rejoin.
+    CREATE TRIGGER pending_unacked_participant_insert AFTER INSERT ON participants BEGIN
+        INSERT INTO pending_unacked (identity_id, thread_id, message_seq)
+        SELECT new.identity_id, new.thread_id, m.seq FROM messages m
+        WHERE m.thread_id = new.thread_id AND m.from_identity != new.identity_id
+          AND NOT EXISTS (SELECT 1 FROM receipts r
+                          WHERE r.message_seq = m.seq AND r.identity_id = new.identity_id);
+    END;
+
+    -- Only archive/delete removes receipts; it also removes the matching messages.
+    CREATE TRIGGER pending_unacked_receipt_insert AFTER INSERT ON receipts BEGIN
+        DELETE FROM pending_unacked WHERE identity_id = new.identity_id
+                                     AND message_seq = new.message_seq;
+    END;
+    """,
 }
 SCHEMA_VERSION = max(MIGRATIONS)
 BUSY_TIMEOUT_MS = 5000
