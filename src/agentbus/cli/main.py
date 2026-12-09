@@ -19,6 +19,7 @@ from agentbus.cli import install
 from agentbus.cli import live as live_check
 from agentbus.cli.install import claude_config_path, codex_config_path, desktop_config_path
 from agentbus.proof import MIN_SECRET_CHARS, new_secret
+from agentbus.shim import config as shim_config
 
 DEFAULT_URL = "http://127.0.0.1:8765"
 DEFAULT_TIMEOUT_S = 600
@@ -793,11 +794,40 @@ def setup_desktop(
     _finish(report, not dry_run)
 
 
+@setup_app.command("antigravity")
+def setup_antigravity(
+    file_roots: Annotated[
+        str | None,
+        typer.Option(
+            "--file-roots",
+            help="Directories (`:`-separated) the bus file tools may read and write (default: "
+            "the directory `agy` is started in). Kept once set.",
+        ),
+    ] = None,
+    secret: SecretOpt = None,
+    name: NameOpt = "bus",
+    timeout_s: TimeoutOpt = None,
+    push: Annotated[bool, typer.Option("--push", hidden=True)] = False,
+    dry_run: DryRunOpt = False,
+) -> None:
+    """Connect the Antigravity CLI (`agy`) by installing an agentbus plugin, or repair it. No
+    notifications. Safe to re-run: it changes only what differs and keeps the existing secret
+    and settings."""
+    if push:
+        fail("agentbus can't wake an Antigravity session within Antigravity's terms, so --push "
+             "isn't available; agents wait for replies with `read(wait=true)`")  # fmt: skip
+    report = install.setup_antigravity(
+        name=name, url=state.url if state.url_given else None, secret=secret,
+        timeout_s=timeout_s, file_roots=file_roots, apply=not dry_run,
+    )  # fmt: skip
+    _finish(report, not dry_run)
+
+
 @app.command()
 def uninstall(
     clients: Annotated[
         list[str] | None,
-        typer.Argument(help="claude, codex and/or desktop (default: all)."),
+        typer.Argument(help="claude, codex, desktop and/or antigravity (default: all)."),
     ] = None,
     name: NameOpt = "bus",
     launcher: Annotated[
@@ -813,17 +843,19 @@ def uninstall(
     ] = False,
     dry_run: DryRunOpt = False,
 ) -> None:
-    """Disconnect Claude Code, Codex and/or Claude Desktop from the bus. Leaves the hub, its data
-    and the admin token alone."""
+    """Disconnect Claude Code, Codex, Claude Desktop and/or the Antigravity CLI from the bus.
+    Leaves the hub, its data and the admin token alone."""
     chosen = clients or list(install.CLIENTS)
     if bad := [c for c in chosen if c not in install.CLIENTS]:
-        fail(f"unknown client(s) {', '.join(bad)}; use claude, codex and/or desktop")
+        fail(f"unknown client(s) {', '.join(bad)}; use claude, codex, desktop and/or antigravity")
     report = install.Report()
     for client in chosen:
         if client == "claude":
             part = install.uninstall_claude(name=name, launcher=launcher, apply=not dry_run)
         elif client == "codex":
             part = install.uninstall_codex(name=name, apply=not dry_run)
+        elif client == "antigravity":
+            part = install.uninstall_antigravity(name=name, apply=not dry_run)
         else:
             part = install.uninstall_desktop(name=name, apply=not dry_run)
         report.lines += part.lines
@@ -866,7 +898,16 @@ def _check_client(
         return [(False, f"{label}: env is not a table/object")]
     if env.get("BUS_URL", DEFAULT_URL).rstrip("/") != state.url:
         out.append((False, f"{label}: BUS_URL is {env.get('BUS_URL')!r}, hub is {state.url}"))
-    if len(env.get("BUS_SECRET", "")) < MIN_SECRET_CHARS:
+    if env.get("BUS_SECRET_FILE") and not env.get("BUS_SECRET"):
+        try:  # the shim's own reading and checks, so this reports what it would refuse
+            from_file = shim_config.secret_from_file(str(env["BUS_SECRET_FILE"]))
+        except shim_config.ConfigError as e:
+            out.append((False, f"{label}: {e}"))
+        else:
+            if len(from_file) < MIN_SECRET_CHARS:
+                out.append((False, f"{label}: the secret in BUS_SECRET_FILE is shorter than "
+                            f"{MIN_SECRET_CHARS}"))  # fmt: skip
+    elif len(env.get("BUS_SECRET", "")) < MIN_SECRET_CHARS:
         out.append((False, f"{label}: BUS_SECRET missing or shorter than {MIN_SECRET_CHARS}"))
     client_t = _positive(env.get("BUS_CLIENT_TIMEOUT_S", 60))
     if client_t is None:
@@ -907,13 +948,19 @@ def _check_client(
         )
     # File roots are checked and reported independently of everything below.
     roots = env.get("BUS_FILE_ROOTS")
-    if roots is not None and not any(r.strip() for r in str(roots).split(os.pathsep)):
+    roots_from = str(env.get("BUS_FILE_ROOTS_FROM") or "cwd").strip().lower()  # as the shim
+    if roots_from not in ("cwd", "pwd"):
+        out.append((False, f"{label}: BUS_FILE_ROOTS_FROM={env.get('BUS_FILE_ROOTS_FROM')!r} "
+                    "is not cwd or pwd; the shim will refuse to start"))  # fmt: skip
+    elif roots is not None and not any(r.strip() for r in str(roots).split(os.pathsep)):
         out.append((False, f"{label}: BUS_FILE_ROOTS is empty; the shim will refuse to start"))
     elif roots is None and desktop:
         out.append((False, f"{label}: BUS_FILE_ROOTS is unset; a desktop app has no start "
                     "directory (`agentbus setup desktop --file-roots DIR`)"))  # fmt: skip
     else:
         where = str(roots) if roots else "the directory the client is started in"
+        if not roots and roots_from == "pwd":
+            where += " (its $PWD; none if it wasn't started from a shell)"
         out.append((True, f"{label}: file roots: {where}"))
     problems = [x for x in out if x[0] is False or (x[0] is None and not desktop)]
     push = env.get("BUS_PUSH", "off") or "off"
@@ -942,6 +989,56 @@ def _check_client(
     return out
 
 
+def _check_antigravity() -> list[tuple[bool | None, str]]:
+    """The installed agentbus plugin, through `agy plugin list`. Optional: silent unless setup
+    was run or the plugin is installed."""
+    label = install.LABELS["antigravity"]
+    was_set_up = install.state_path("antigravity").exists()
+    if shutil.which("agy") is None:
+        return [(None, f"{label}: `agy` is not on PATH")] if was_set_up else []
+    report = install.Report()
+    asked, info = install.agy_plugin(report)
+    if not asked:
+        return [(None, msg) for _, msg in report.lines]
+    if info is None:
+        return [(None, f"{label}: the agentbus plugin isn't installed")] if was_set_up else []
+    out: list[tuple[bool | None, str]] = []
+    if info.get("enabled") is False:
+        out.append((False, f"{label}: the agentbus plugin is disabled "
+                    f"(`agy plugin enable {install.PLUGIN_NAME}`)"))  # fmt: skip
+    try:
+        servers = json.loads(Path(info["path"], "mcp_config.json").read_text())["mcpServers"]
+        servers = {
+            n: s for n, s in servers.items() if str(s.get("command", "")).endswith("bus-shim")
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        servers = {}
+    if not servers:
+        out.append((False, f"{label}: the agentbus plugin has no bus-shim MCP server"))
+    for n, s in servers.items():
+        raw = s.get("timeoutSeconds", 0)
+        try:
+            tool_t = _agy_tool_timeout(raw)
+        except (TypeError, ValueError):
+            out.append((False, f"{label} [{n}]: timeoutSeconds={raw!r} is not a number"))
+            continue
+        out += _check_client(f"{label} [{n}]", s.get("env", {}), tool_t)
+    return out
+
+
+def _agy_tool_timeout(raw: Any) -> float | None:
+    """Antigravity's per-call timeout for a `timeoutSeconds` value: positive is the limit, 0
+    (or unset) keeps the default, negative turns the limit off (None)."""
+    if isinstance(raw, bool):
+        raise ValueError(raw)
+    number = float(raw)  # ValueError/TypeError for anything else
+    if not math.isfinite(number):
+        raise ValueError(raw)
+    if number == 0:
+        return float(install.AGY_DEFAULT_TOOL_TIMEOUT_S)
+    return number if number > 0 else None
+
+
 # The client versions the design's assumptions about client behavior were last verified
 # against (stdio lifecycle, cancellation, timeouts, notifications, handshakes). See
 # docs/client-behavior.md and tests/shim/fixtures/; re-verify with its checklist when a client
@@ -949,6 +1046,7 @@ def _check_client(
 VERIFIED_CLIENTS = {
     "claude": ("Claude Code", "2.1.285", "2026-10-05"),
     "codex": ("Codex", "0.160.0", "2026-10-05"),
+    "agy": ("Antigravity CLI", "1.5.27", "2026-12-09"),
 }
 
 
@@ -1006,8 +1104,8 @@ def doctor(
         ),
     ] = False,
 ) -> None:
-    """Check the hub, the admin token, and the Claude Code / Codex / Claude Desktop bus
-    configuration."""
+    """Check the hub, the admin token, and the Claude Code / Codex / Claude Desktop /
+    Antigravity CLI bus configuration."""
     results: list[tuple[bool | None, str]] = []
     hub_cap_s = 540.0
     try:
@@ -1082,6 +1180,7 @@ def doctor(
     for n, s in desktop_bus.items():
         results += _check_client(f"Claude Desktop [{n}]", s.get("env", {}), None, desktop=True)
 
+    results += _check_antigravity()
     results += _client_versions()
 
     if live:

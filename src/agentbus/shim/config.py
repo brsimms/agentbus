@@ -36,12 +36,15 @@ class ShimConfig:
     claude_direct: bool = False
     # Where put_blob(path) may read and get_blob(save_to) may write. Default:
     # the shim's working directory, which is the directory the client session started in.
+    # Empty when the session's directory couldn't be determined: the file tools then refuse,
+    # with `file_roots_problem` saying why.
     file_roots: tuple[Path, ...] = field(default_factory=lambda: (Path.cwd().resolve(),))
+    file_roots_problem: str | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "ShimConfig":
         env = os.environ if env is None else env
-        secret = env.get("BUS_SECRET", "")
+        secret = env.get("BUS_SECRET") or secret_from_file(env.get("BUS_SECRET_FILE"))
         if len(secret) < MIN_SECRET_CHARS:
             raise ConfigError(
                 f"BUS_SECRET is required and must be at least {MIN_SECRET_CHARS} characters "
@@ -71,8 +74,14 @@ class ShimConfig:
         if claude_direct not in ("0", "1"):
             raise ConfigError("BUS_CLAUDE_DIRECT must be 0 or 1")
 
+        roots_from = (env.get("BUS_FILE_ROOTS_FROM") or "cwd").strip().lower()
+        if roots_from not in ("cwd", "pwd"):
+            raise ConfigError(f"BUS_FILE_ROOTS_FROM must be cwd or pwd, got {roots_from!r}")
         roots_raw = env.get("BUS_FILE_ROOTS")
-        if roots_raw is None:
+        roots_problem = None
+        if roots_raw is None and roots_from == "pwd":
+            file_roots, roots_problem = _roots_from_pwd(env.get("PWD"))
+        elif roots_raw is None:
             file_roots = (Path.cwd().resolve(),)
         else:
             parts = [p for p in roots_raw.split(os.pathsep) if p.strip()]
@@ -97,4 +106,38 @@ class ShimConfig:
             codex_app_server_socket=codex_socket,
             claude_direct=claude_direct == "1",
             file_roots=file_roots,
+            file_roots_problem=roots_problem,
         )
+
+
+def secret_from_file(raw: str | None) -> str:
+    """The secret in BUS_SECRET_FILE, or "" if it isn't set. The file must be private: the
+    secret proves this installation's identity to the hub."""
+    if not raw:
+        return ""
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        raise ConfigError(f"BUS_SECRET_FILE must be an absolute path, got {raw!r}")
+    try:
+        with path.open() as f:
+            if os.fstat(f.fileno()).st_mode & 0o077:
+                raise ConfigError(
+                    f"BUS_SECRET_FILE {path} can be read by other users; run `chmod 600 {path}`"
+                )
+            return f.read().strip()
+    except OSError as e:
+        raise ConfigError(f"BUS_SECRET_FILE: cannot read {path}: {e.strerror}") from None
+    except UnicodeDecodeError:
+        raise ConfigError(f"BUS_SECRET_FILE {path} is not UTF-8 text") from None
+
+
+def _roots_from_pwd(raw: str | None) -> tuple[tuple[Path, ...], str | None]:
+    """The directory the client was started in, from the PWD it inherited from its shell. Used
+    by clients that start the shim somewhere else (Antigravity: its plugin directory). Without
+    a usable PWD there are no roots: guessing could expose the wrong directory."""
+    path = Path(raw) if raw else None
+    if path is None or not path.is_absolute():
+        return (), "PWD is unset or not an absolute path (was the client started from a shell?)"
+    if not path.is_dir():
+        return (), f"PWD {raw} is not a directory"
+    return (path.resolve(),), None

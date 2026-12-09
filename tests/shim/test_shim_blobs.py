@@ -229,6 +229,42 @@ async def test_several_roots(app, hub: Hub, tmp_path: Path):
         await dev.call("put_blob", path=str(other / "log.txt"))
 
 
+async def test_relative_paths_use_the_root_when_started_elsewhere(
+    app, hub: Hub, tmp_path: Path, monkeypatch
+):
+    """Antigravity starts the shim in its plugin directory, outside the session's root:
+    relative paths must mean the root, never the plugin directory."""
+    plugin_dir = tmp_path.parent / f"{tmp_path.name}-plugin"
+    plugin_dir.mkdir()
+    (plugin_dir / "notes.txt").write_text("plugin file")
+    (tmp_path / "notes.txt").write_text("workspace file")
+    monkeypatch.chdir(plugin_dir)
+    spec = {**DEV, "file_roots": (tmp_path.resolve(),)}
+    async with shims(hub, app, spec) as (dev,):
+        await dev.call("join", name="developer")
+        b = await dev.call("put_blob", path="notes.txt")
+        got = await dev.call("get_blob", blob_id=b["blob_id"])
+        assert got["content"] == "workspace file"
+        saved = await dev.call("get_blob", blob_id=b["blob_id"], save_to="copy.txt")
+        assert saved["saved_to"] == str(tmp_path.resolve() / "copy.txt")
+    assert sorted(p.name for p in plugin_dir.iterdir()) == ["notes.txt"]
+
+
+async def test_no_roots_means_no_file_access(app, hub: Hub, tmp_path: Path):
+    (tmp_path / "notes.txt").write_text("fine")
+    spec = {**DEV, "file_roots": (), "file_roots_problem": "PWD is unset"}
+    async with shims(hub, app, spec) as (dev,):
+        await dev.call("join", name="developer")
+        with pytest.raises(ToolFailed, match=r"file_roots_unavailable: .*PWD is unset"):
+            await dev.call("put_blob", path=str(tmp_path / "notes.txt"))
+        b = await dev.call("put_blob", content="inline text still works")
+        with pytest.raises(ToolFailed, match="file_roots_unavailable"):
+            await dev.call("get_blob", blob_id=b["blob_id"], save_to=str(tmp_path / "x.txt"))
+        got = await dev.call("get_blob", blob_id=b["blob_id"])
+        assert got["content"] == "inline text still works"
+    assert not (tmp_path / "x.txt").exists()
+
+
 def _swap_for_symlink(directory: Path, target: Path) -> None:
     """Replace `directory` with a symlink to `target` (the race a peer could exploit)."""
     directory.rename(directory.with_name(directory.name + "-orig"))

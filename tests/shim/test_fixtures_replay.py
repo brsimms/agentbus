@@ -1,7 +1,7 @@
-"""Replay the handshakes real clients sent: `tests/shim/fixtures/*.json` were
-captured from Claude Code and Codex with `tools/client-probes/capture_proxy.py` and redacted by
-`tools/client-probes/make_fixtures.py`. If a shim change breaks what
-these clients send, this fails."""
+"""Replay the handshakes real clients sent: `tests/shim/fixtures/*.json` were captured from
+Claude Code, Codex and the Antigravity CLI with `tools/client-probes/capture_proxy.py` and
+redacted by `tools/client-probes/make_fixtures.py`. If a shim change breaks what these clients
+send, this fails."""
 
 import json
 import stat
@@ -48,7 +48,7 @@ def by_method(fixture: dict, method: str) -> dict:
     return next(f for f in fixture["frames"] if f.get("method") == method)
 
 
-@pytest.mark.parametrize("name", ["claude-plain", "claude-push", "codex"])
+@pytest.mark.parametrize("name", ["claude-plain", "claude-push", "codex", "antigravity"])
 def test_recorded_handshake_still_works(tmp_path: Path, name: str):
     fixture = load(name)
     assert fixture["version"] and fixture["captured"]  # the versions doctor compares against
