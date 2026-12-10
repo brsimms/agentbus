@@ -358,23 +358,31 @@ def test_uninstall_leaves_foreign_launcher(home, claude):
     ("inherited", "expected"),
     [(None, "600000"), ("100", "600000"), ("900000", "900000"), ("abc", "600000")],
 )
-def test_launcher_runs_claude_with_push_and_a_sufficient_timeout(tmp_path, inherited, expected):
+@pytest.mark.parametrize("direct", [None, "0"])
+def test_launcher_runs_claude_with_push_and_a_sufficient_timeout(
+    tmp_path, inherited, expected, direct
+):
     script = tmp_path / "claude-bus"
     script.write_text(install.launcher_script("bus", 600))
     script.chmod(0o755)
     fake = tmp_path / "bin" / "claude"
     fake.parent.mkdir()
     fake.write_text(
-        '#!/bin/sh\necho "$BUS_PUSH|$MCP_TOOL_TIMEOUT|$CLAUDE_CODE_DISABLE_AGENT_VIEW|$*"\n'
+        '#!/bin/sh\necho "$BUS_PUSH|$MCP_TOOL_TIMEOUT|'
+        '$CLAUDE_CODE_DISABLE_AGENT_VIEW|$BUS_CLAUDE_DIRECT|$*"\n'
     )
     fake.chmod(0o755)
     env = {"PATH": f"{fake.parent}:/usr/bin:/bin"}
     if inherited is not None:
         env["MCP_TOOL_TIMEOUT"] = inherited
+    if direct is not None:
+        env["BUS_CLAUDE_DIRECT"] = direct
     out = subprocess.run([script, "--continue"], env=env, capture_output=True, text=True)
+    approval = " --allowedTools=mcp__bus__confirm_delivery" if direct is None else ""
     # agent view off: moving the session to the background would drop the channels flag
     assert out.stdout.strip() == (
-        f"claude|{expected}|1|--dangerously-load-development-channels server:bus --continue"
+        f"claude|{expected}|1|{direct or '1'}|--dangerously-load-development-channels server:bus"
+        f"{approval} --continue"
     )
 
 

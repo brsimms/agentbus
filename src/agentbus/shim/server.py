@@ -32,13 +32,12 @@ from agentbus.shim.acks import AckingStdout, AckTracker, CancelWatchingStdin
 from agentbus.shim.client import HubClient, HubError, HubUnavailable
 from agentbus.shim.config import ConfigError, ShimConfig
 from agentbus.shim.direct import (
-    DIRECT_DEBOUNCE_S,
     deliver_batch,
     deliver_codex,
     encode_batch,
     private_socket,
 )
-from agentbus.shim.wake import DEBOUNCE_S, ClientStdin, InboxListener, Notifier, codex_queue
+from agentbus.shim.wake import ClientStdin, InboxListener, Notifier, codex_queue
 
 log = logging.getLogger("agentbus.shim")
 
@@ -377,7 +376,6 @@ class Shim:
             token=token,
             last_activity=lambda: self.last_tool_call,
             quiet_s=0 if use_direct else self.config.push_quiet_s,
-            debounce_s=DIRECT_DEBOUNCE_S if use_direct else DEBOUNCE_S,
         )
         listener = InboxListener(self.hub, self.notifier, self.hub.token, self.name)
         self._listener = asyncio.create_task(listener.run())

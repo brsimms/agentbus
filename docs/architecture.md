@@ -388,9 +388,9 @@ successful `join` and drain `has_more` after a notice. Read-only sessions use `h
 
 - **InboxListener** follows the session's stream and passes hints to a per-session **Notifier**. It
   checks unread messages on each `hello`, including the first connection and reconnects.
-- **Pacing** starts with a 3-second batch window. The notifier also waits for
+- **Pacing** starts with a 25-millisecond batch window. The notifier also waits for
   `BUS_PUSH_QUIET_S` since the latest bus tool call and at least `BUS_PUSH_INTERVAL_S` since the
-  last notice. Both settings default to 3 seconds. A whole-inbox read defers notification
+  last notice. These default to 25 milliseconds and 3 seconds respectively. A whole-inbox read defers notification
   because the read can deliver the messages itself.
 - Before sending, the notifier checks the unread count. A successful send suppresses further
   notices for the backlog until the inbox is empty. Reconnecting rechecks unread messages and

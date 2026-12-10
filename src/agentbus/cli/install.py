@@ -363,6 +363,10 @@ def launcher_script(name: str, timeout_s: int) -> str:
         "#!/bin/sh\n"
         f"{LAUNCHER_MARK}: Claude Code with agentbus notifications.\n"
         "export BUS_PUSH=claude\n"
+        'export BUS_CLAUDE_DIRECT="${BUS_CLAUDE_DIRECT:-1}"\n'
+        'if [ "$BUS_CLAUDE_DIRECT" = 1 ]; then\n'
+        f'    set -- --allowedTools=mcp__{name}__confirm_delivery "$@"\n'
+        "fi\n"
         "# Agent view would move this session into a background process without the channels\n"
         "# flag (or BUS_PUSH), silently ending notifications; keep it in this terminal.\n"
         "export CLAUDE_CODE_DISABLE_AGENT_VIEW=1\n"

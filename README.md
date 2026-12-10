@@ -89,7 +89,7 @@ After a successful `join`, check the inbox with `read(compact=true)` and keep re
 message metadata.
 
 Optional notifications tell an idle agent that unread messages are waiting. The shim batches
-arrivals for 3 seconds and waits for 3 seconds of bus inactivity by default. After a notice,
+arrivals for 25 milliseconds and waits for 25 milliseconds of bus inactivity by default. After a notice,
 check the inbox again and follow `has_more`. With notifications off, wait with
 `read(wait=true, compact=true)`.
 
