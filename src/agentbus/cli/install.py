@@ -36,7 +36,6 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -52,28 +51,6 @@ LABELS = {"claude": "Claude Code", "codex": "Codex", "desktop": "Claude Desktop"
 
 LAUNCHER_MARK = "# written by `agentbus setup claude --push`"
 DEFAULT_LAUNCHER = Path("~/.local/bin/claude-bus")
-
-PUSH_EXPLAINER = {
-    "claude": (
-        "Notifications (optional, off by default). When a message arrives for an agent whose turn "
-        'has ended, the bus can nudge it with a short notice such as "agentbus: 2 unread '
-        'messages, latest from lead" when its inbox has a new unread batch. In '
-        "Claude Code this uses channels, a research preview: Claude Code only accepts them from "
-        "a session started with `--dangerously-load-development-channels server:<name>`, and "
-        "warns about development channels when it starts. Setup can install a `claude-bus` "
-        "launcher that adds the flag for you; plain `claude` keeps working without "
-        "notifications. Without notifications everything still works: agents just don't see new "
-        "messages until they next check the bus."
-    ),
-    "codex": (
-        "Notifications (optional, off by default). When a message arrives for an agent whose turn "
-        'has ended, the bus can nudge it with a short notice such as "agentbus: 2 unread '
-        'messages, latest from lead" when its inbox has a new unread batch. For '
-        "Codex the bus runs `codex queue`, which adds the notice to the session as a message; a "
-        "busy session gets it when its current turn ends. Without notifications everything "
-        "still works: agents just don't see new messages until they next check the bus."
-    ),
-}
 
 # Env vars setup owns; any other env var in an entry belongs to the user and is kept.
 MANAGED_ENV = ("BUS_URL", "BUS_SECRET", "BUS_CLIENT_TIMEOUT_S", "BUS_PUSH")
@@ -285,12 +262,11 @@ def resolve(
     secret: str | None,
     timeout_s: int | None,
     push: bool | None,
-    ask: Callable[[str], bool],
     report: Report,
     default_timeout_s: int = DEFAULT_TIMEOUT_S,
 ) -> Settings | None:
     """Flags win; then the baseline (live config, else saved state); then defaults (a new
-    secret; ask about notifications on a fresh interactive install)."""
+    secret and notifications on for a fresh install)."""
     env = _env(base.entry)
     saved = (base.saved or {}).get("settings") or {}
     if secret is not None:
@@ -325,7 +301,7 @@ def resolve(
         elif isinstance(saved.get("push"), bool):
             push = saved["push"]
         else:
-            push = ask(client)
+            push = True
     return Settings(chosen_url, chosen, chosen_timeout, push)
 
 
@@ -447,7 +423,6 @@ def setup_claude(
     push: bool | None,
     launcher: Path,
     apply: bool,
-    ask: Callable[[str], bool],
 ) -> Report:
     report = Report()
     launcher = launcher.expanduser()
@@ -481,7 +456,7 @@ def setup_claude(
             push_now = False
     s = resolve(
         "claude", base, push_now,
-        url=url, secret=secret, timeout_s=timeout_s, push=push, ask=ask, report=report,
+        url=url, secret=secret, timeout_s=timeout_s, push=push, report=report,
     )  # fmt: skip
     if s is None:
         return report
@@ -524,9 +499,10 @@ def setup_claude(
                 )
                 return report
             report.fixed(f"Claude Code: {done} MCP server `{name}`{detail}")
+            restart = launcher.name if s.push else "claude"
             report.notes.append(
-                "Restart Claude Code sessions to pick it up (`claude --continue` keeps the "
-                "conversation)."
+                f"Restart Claude Code sessions to pick it up (`{restart} --continue` keeps "
+                "the conversation)."
             )
     for proj in state.shadows:
         report.warn(
@@ -791,7 +767,6 @@ def setup_codex(
     timeout_s: int | None,
     push: bool | None,
     apply: bool,
-    ask: Callable[[str], bool],
 ) -> Report:
     report = Report()
     if not _shim_ok(report):
@@ -822,7 +797,7 @@ def setup_codex(
     push_now = (_env(base.entry).get("BUS_PUSH") == "codex") if base.source != "none" else None
     s = resolve(
         "codex", base, push_now,
-        url=url, secret=secret, timeout_s=timeout_s, push=push, ask=ask, report=report,
+        url=url, secret=secret, timeout_s=timeout_s, push=push, report=report,
     )  # fmt: skip
     if s is None:
         return report
@@ -986,7 +961,7 @@ def setup_desktop(
         return report
     s = resolve(
         "desktop", base, False,
-        url=url, secret=secret, timeout_s=timeout_s, push=False, ask=lambda _: False,
+        url=url, secret=secret, timeout_s=timeout_s, push=False,
         report=report, default_timeout_s=DESKTOP_TIMEOUT_S,
     )  # fmt: skip
     if s is None:

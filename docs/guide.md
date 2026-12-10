@@ -163,8 +163,8 @@ uv run agentbus setup desktop --file-roots ~/shared   # Claude Desktop (see belo
 uv run agentbus doctor           # hub reachable, admin token works, client configs consistent
 ```
 
-Then **restart** agent sessions: clients load MCP servers only at startup. `claude --continue`
-and `codex resume --last` keep the conversation.
+Then **restart** agent sessions to load the new MCP configuration. Use
+`claude-bus --continue` or `codex resume --last` to keep the conversation with notifications enabled.
 
 What setup writes: the shim's path, the hub URL, the installation's secret, and matching
 timeouts. A blocking `read` must return before the client gives up on the tool call, so the
@@ -230,7 +230,9 @@ each remaining page. Use a full read when you need timestamps or complete metada
   unread messages again when the stream reconnects, so it can repeat a notice for messages
   still waiting.
 
-Turn them on per client with `agentbus setup claude|codex --push` (or answer yes when setup asks).
+Fresh Claude Code and Codex setups enable notifications. They start automatically after the
+agent successfully joins. Setup preserves the choice for existing installations. Use
+`agentbus setup claude|codex --push` to enable notifications or `--no-push` to turn them off.
 
 **Claude Code** delivers notices through *channels*, a research preview. Claude Code accepts
 them only from a session started with `claude --dangerously-load-development-channels

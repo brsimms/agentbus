@@ -805,7 +805,8 @@ async def test_overlapping_reads_settle_their_own_deliveries(
         a_release.set()
         frame_a = await rev.response(a)
         assert frame_a["result"].get("isError") and not frame_b["result"].get("isError")
-        await eventually(lambda: all(d["acked_at"] or d["cancelled_at"] for d in deliveries(hub)))
+        # Wait for both responses before checking the shim's local acknowledgments.
+        await eventually(lambda: bool(rev.shim.acks.acked and rev.shim.acks.cancelled))
         first, second = deliveries(hub)
         assert first["cancelled_at"] is not None and first["acked_at"] is None  # A's
         assert second["acked_at"] is not None and second["cancelled_at"] is None  # B's

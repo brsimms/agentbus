@@ -675,14 +675,6 @@ def _interactive() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def _ask_push(client: str) -> bool:
-    """Only for a fresh install without --push/--no-push: explain and ask (default no)."""
-    if not _interactive():
-        return False
-    typer.echo(install.PUSH_EXPLAINER[client] + "\n")
-    return typer.confirm("Turn notifications on?", default=False)
-
-
 def _finish(report: install.Report, apply: bool) -> None:
     typer.echo(report.render())
     if not apply and any(mark == "todo" for mark, _ in report.lines):
@@ -720,7 +712,7 @@ def setup_claude(
     name: NameOpt = "bus",
     timeout_s: TimeoutOpt = None,
     push: _push_opt(
-        "Notifications via the claude-bus launcher (default: keep; asked on a fresh install)."
+        "Notifications via the claude-bus launcher (default: on for a fresh install)."
     ) = None,
     launcher: Annotated[
         Path, typer.Option(help="Where the claude-bus launcher goes.")
@@ -732,7 +724,7 @@ def setup_claude(
     differs from a working installation and keeps the existing secret and settings."""
     report = install.setup_claude(
         name=name, url=state.url if state.url_given else None, secret=secret,
-        timeout_s=timeout_s, push=push, launcher=launcher, apply=not dry_run, ask=_ask_push,
+        timeout_s=timeout_s, push=push, launcher=launcher, apply=not dry_run,
     )  # fmt: skip
     _finish(report, not dry_run)
 
@@ -742,9 +734,7 @@ def setup_codex(
     secret: SecretOpt = None,
     name: NameOpt = "bus",
     timeout_s: TimeoutOpt = None,
-    push: _push_opt(
-        "Notifications via codex queue (default: keep; asked on a fresh install)."
-    ) = None,
+    push: _push_opt("Notifications via codex queue (default: on for a fresh install).") = None,
     dry_run: DryRunOpt = False,
     install_: InstallOpt = False,
 ) -> None:
@@ -752,7 +742,7 @@ def setup_codex(
     from a working installation and keeps the existing secret and settings."""
     report = install.setup_codex(
         name=name, url=state.url if state.url_given else None, secret=secret,
-        timeout_s=timeout_s, push=push, apply=not dry_run, ask=_ask_push,
+        timeout_s=timeout_s, push=push, apply=not dry_run,
     )  # fmt: skip
     _finish(report, not dry_run)
 

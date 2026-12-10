@@ -77,8 +77,8 @@ def claude(home: Path, monkeypatch) -> FakeClaude:
     return fake
 
 
-def setup(*args: str, ok: bool = True, input: str | None = None):
-    r = runner.invoke(cli.app, ["setup", *args], input=input)
+def setup(*args: str, ok: bool = True):
+    r = runner.invoke(cli.app, ["setup", *args])
     if ok:
         assert r.exit_code == 0, r.output
     return r
@@ -105,7 +105,7 @@ def test_claude_fresh_install_then_rerun_changes_nothing(home, claude):
     assert claude.entry() == entry(secret)
     assert saved(home, "claude") == secret
     assert (home / ".agentbus/clients/claude.json").stat().st_mode & 0o777 == 0o600
-    assert not (home / ".local/bin/claude-bus").exists()  # notifications off by default
+    assert os.access(home / ".local/bin/claude-bus", os.X_OK)
     calls = len(claude.calls)
     r = setup("claude")
     assert "[ok  ] Claude Code: MCP server `bus` is up to date" in r.output
@@ -164,6 +164,7 @@ def test_claude_push_on_off_and_legacy_config(home, claude):
     r = setup("claude")  # re-run without flags keeps notifications on
     assert "launcher" in r.output and launcher.exists()
     setup("claude", "--no-push")
+    setup("claude")
     assert not launcher.exists()
     # an older setup put BUS_PUSH in the MCP config: moved into the launcher
     claude.run(["claude", "mcp", "remove", "bus", "-s", "user"])
@@ -237,14 +238,21 @@ def test_missing_shim_is_reported(home, claude, monkeypatch):
     assert claude.calls == []
 
 
-@pytest.mark.parametrize(("answer", "on"), [("y\n", True), ("\n", False)])
-def test_fresh_interactive_install_asks_about_notifications(home, claude, monkeypatch, answer, on):
-    monkeypatch.setattr(cli, "_interactive", lambda: True)
-    r = setup("claude", input=answer)
-    assert "research preview" in r.output and "Turn notifications on? [y/N]" in r.output
-    assert (home / ".local/bin/claude-bus").exists() is on
-    r = setup("claude", input="")  # an existing installation keeps its choice: no question
-    assert "Turn notifications on?" not in r.output
+@pytest.mark.parametrize("interactive", [False, True])
+def test_fresh_setup_enables_push_when_clients_join(claude, tmp_path, monkeypatch, interactive):
+    from tests.hubproc import running_hub
+
+    monkeypatch.setattr(cli, "_interactive", lambda: interactive)
+    monkeypatch.setattr(cli, "_client_version", lambda command: None)
+    with running_hub(tmp_path / "hub") as hub:
+        for client in ("claude", "codex"):
+            r = runner.invoke(cli.app, ["--url", hub.url, "setup", client])
+            assert r.exit_code == 0, r.output
+        r = runner.invoke(cli.app, ["--url", hub.url, "--token", "t", "doctor", "--live"])
+        for label, mode in (("Claude Code", "claude"), ("Codex", "codex")):
+            assert f"[ok  ] {label} live: join as doctor/doctor-" in r.output
+            assert f"(notifications: {mode})" in r.output
+            assert f"[ok  ] {label} live: message delivered" in r.output
 
 
 # Codex
@@ -305,6 +313,7 @@ def test_codex_push_flag(home):
     env = tomllib.loads(codex_cfg(home).read_text())["mcp_servers"]["bus"]["env"]
     assert env["BUS_PUSH"] == "codex"
     setup("codex", "--no-push")
+    setup("codex")
     env = tomllib.loads(codex_cfg(home).read_text())["mcp_servers"]["bus"]["env"]
     assert "BUS_PUSH" not in env
 
