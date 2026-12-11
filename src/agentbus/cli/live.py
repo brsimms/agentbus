@@ -90,7 +90,7 @@ def run(
     """One client's live check. `admin(method, path, **kw)` calls the hub's admin API."""
     label = install.LABELS[client]
     out: list[Check] = []
-    if client == "desktop" and not install.state_path(client).exists():
+    if client in ("desktop", "antigravity") and not install.state_path(client).exists():
         return out  # optional: nothing to check unless it was set up
     try:
         plan = _plan(client)
@@ -177,8 +177,13 @@ def run(
             time.sleep(0.1)
         out.append((state == "acked", f"{label} live: delivery acked" if state == "acked"
                     else f"{label} live: delivery not acked (state {state})"))  # fmt: skip
-        # 5. stopping the shim ends its session promptly
-        shim.proc.send_signal(signal.SIGTERM)
+        # 5. stopping the shim the way its client does ends its session promptly
+        if client == "antigravity":  # closes stdin and sends no signal
+            how = "stdin close"
+            shim.proc.stdin.close()  # type: ignore[union-attr]
+        else:
+            how = "SIGTERM"
+            shim.proc.send_signal(signal.SIGTERM)
         shim.proc.wait(timeout=5)
         ended = False
         deadline = time.monotonic() + 3
@@ -186,7 +191,7 @@ def run(
             agents = admin("GET", "/v1/admin/agents", params={"group": GROUP}).json()
             ended = not next((a["active"] for a in agents if a["name"] == name), True)
             time.sleep(0.1)
-        out.append((ended, f"{label} live: session ended on SIGTERM"))
+        out.append((ended, f"{label} live: session ended on {how}"))
     except httpx.HTTPStatusError as e:
         out.append((False, f"{label} live: the hub's admin API answered "
                     f"{e.response.status_code}"))  # fmt: skip

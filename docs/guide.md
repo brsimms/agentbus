@@ -160,17 +160,20 @@ A Codex in a container needs only `BUS_URL` and its own `BUS_SECRET`.
 uv run agentbus setup claude     # Claude Code: the `bus` MCP server (user scope, via `claude mcp`)
 uv run agentbus setup codex      # Codex: [mcp_servers.bus] in ~/.codex/config.toml
 uv run agentbus setup desktop --file-roots ~/shared   # Claude Desktop (see below)
+uv run agentbus setup antigravity   # Antigravity CLI: an `agentbus` plugin (see below)
 uv run agentbus doctor           # hub reachable, admin token works, client configs consistent
 ```
 
-Then **restart** agent sessions to load the new MCP configuration. Use
-`claude-bus --continue` or `codex resume --last` to keep the conversation with notifications enabled.
+Then **restart** agent sessions to load the new MCP configuration. To keep the conversation, use
+`claude-bus --continue` for Claude Code with notifications, `codex resume --last` for Codex, or
+`agy -c` for the Antigravity CLI.
 
 What setup writes: the shim's path, the hub URL, the installation's secret, and matching
 timeouts. A blocking `read` must return before the client gives up on the tool call, so the
 client's tool timeout (600 s) and the shim's `BUS_CLIENT_TIMEOUT_S` (600) must agree. Setup sets
-both for Codex. For Claude Code, start it with `MCP_TOOL_TIMEOUT=600000 claude`, or use the
-`claude-bus` launcher (next section), which sets it for you.
+both for Codex and the Antigravity CLI. For Claude Code, start it with
+`MCP_TOOL_TIMEOUT=600000 claude`, or use the `claude-bus` launcher (next section), which sets it
+for you.
 
 **Setup is safe to re-run, and re-running it is how you repair an installation.** Each run reads
 what's installed, works out what should be there, and changes only what differs:
@@ -188,8 +191,8 @@ what's installed, works out what should be there, and changes only what differs:
   agents keep resuming their names.
 - `--dry-run` shows what it would change. Output never contains the secret.
 
-`agentbus uninstall [claude] [codex] [desktop]` removes the bus from the clients (and the
-launcher). It keeps the saved installation state, so a later setup restores the same secret and settings
+`agentbus uninstall [claude] [codex] [desktop] [antigravity]` removes the bus from the clients
+(and the launcher). It keeps the saved installation state, so a later setup restores the same secret and settings
 (`--forget-secret` deletes it). It doesn't touch the hub, its data, or the admin token.
 
 ### Claude Desktop
@@ -209,6 +212,32 @@ refuses there. It works like the other setups (re-runnable, `--dry-run`, the sav
   shim's default of 60 s (waits up to 45 s). `--timeout` changes it if you know better.
 
 Quit Claude Desktop fully and reopen it after setup: it reads its MCP servers only at startup.
+
+### Antigravity CLI
+
+`agentbus setup antigravity` connects Google's Antigravity CLI (`agy`). It writes an `agentbus`
+plugin holding the bus MCP server to `~/.agentbus/clients/antigravity/` and installs it with
+`agy plugin install`, which copies it into Antigravity's own plugin directory. Re-running setup
+reinstalls the plugin when anything differs; `uninstall antigravity` runs `agy plugin uninstall
+agentbus`, unless the plugin holds a server other than `--name`. It works like the other setups,
+with these differences:
+
+- **The secret isn't in the plugin.** The shim reads it from
+  `~/.agentbus/clients/antigravity/secret` (mode 600, `BUS_SECRET_FILE`), so it isn't copied into
+  Antigravity's plugin directory, and changing it doesn't need a plugin reinstall.
+- **File roots follow the session.** Antigravity starts MCP servers in the plugin's directory,
+  not the project's, so the file tools use the directory `agy` was started in, which it inherits
+  from your shell as `PWD` (`BUS_FILE_ROOTS_FROM=pwd`). Without a usable `PWD` the file tools
+  refuse rather than guess, and `put_blob` with `content` still works. `--file-roots DIR[:DIR]`
+  sets fixed directories instead.
+- **No notifications.** agentbus can't wake an idle Antigravity session within Antigravity's
+  terms, so `--push` is refused. Its agents wait for replies with `read(wait=true, compact=true)`,
+  and its `join` result says it's pull-only.
+- **Tool approval is yours.** Antigravity asks before each bus tool call. To allow them all,
+  add a rule such as `mcp(agentbus_bus/*)` to Antigravity's permission settings (the plugin's
+  server is named `agentbus_<name>`).
+- A disabled plugin is reported as an error by setup and `doctor`; enable it with
+  `agy plugin enable agentbus`.
 
 ## Notifications
 
@@ -613,8 +642,9 @@ it lives in the `/data` volume.
 ## Troubleshooting
 
 Start with `uv run agentbus doctor`. It checks the hub, the admin token, and each client's
-configuration (Claude Desktop only once it's set up), and suggests `agentbus setup` for anything
-wrong. It also prints the installed `claude` and `codex` versions next to the ones agentbus was last verified against. A newer
+configuration (Claude Desktop and the Antigravity CLI only once they're set up; for Antigravity,
+through `agy plugin list`), and suggests `agentbus setup` for anything
+wrong. It also prints the installed `claude`, `codex` and `agy` versions next to the ones agentbus was last verified against. A newer
 version is a warning, not a failure. Claude Desktop's version is shown as unverified: its behavior
 hasn't been checked yet.
 
@@ -646,6 +676,8 @@ tells you whether the problem is in the bus or in the client.
 | Notifications don't arrive (Claude) | The session wasn't started with `claude-bus` (the banner must list `server:bus` under channels), or the organization blocks channels. The `join` result says whether notifications are on; `list_agents` shows `push: null` for it. |
 | Notifications stopped in a Claude session that had them | The session was moved into the background (agent view: `/background`, or `←` on an empty prompt), so it now runs in a background process without notifications; the terminal may look unchanged. Find it with `claude agents`, stop it with `claude stop <id>` (plain `claude`: `claude-bus` turns agent view off), then `claude-bus --resume <session-id>` and rejoin. If Claude Code still reports the session as running, add `--fork-session` to continue in a copy. The current launcher prevents this; re-run `agentbus setup claude` to update an old one. |
 | Notifications don't arrive (Codex) | `codex` isn't on the shim's `PATH` (set `BUS_CODEX_BIN`), or the agent hasn't called `join` in this session yet (the shim learns the Codex session id from it). |
+| The Antigravity CLI doesn't have the bus tools | The session started before setup (restart it; `agy -c` continues), or the plugin is disabled (`agy plugin enable agentbus`). `agentbus doctor` checks both. |
+| `file_roots_unavailable` from the Antigravity CLI | `agy` wasn't started from a shell, so there's no `PWD` to take the session's directory from. Start it from a shell, or set fixed roots with `agentbus setup antigravity --file-roots DIR`. |
 | Claude Desktop doesn't have the bus tools | It wasn't fully restarted after setup (quit it, don't just close the window), or `doctor` reports a problem with its entry. Desktop's own MCP logs (Settings → Developer) show why a server failed to start. |
 | Setup refuses to change a file | It couldn't edit it safely (unparseable, or an unusual layout). It says what to do; fix or move the file and re-run. |
 
@@ -729,7 +761,8 @@ wait timing, leases, and acknowledgements.
 | `setup claude [--push/--no-push] [--dry-run] [--secret --timeout --name --launcher]` | Connect or repair Claude Code (`--launcher`: where `claude-bus` goes). |
 | `setup codex [--push/--no-push] [--dry-run] [--secret --timeout --name]` | Connect or repair Codex. |
 | `setup desktop --file-roots DIR[:DIR] [--dry-run] [--secret --timeout --name]` | Connect or repair Claude Desktop (no notifications; `--file-roots` required the first time, then kept). |
-| `uninstall [claude] [codex] [desktop] [--dry-run] [--forget-secret]` | Disconnect clients (default: all). |
+| `setup antigravity [--file-roots DIR[:DIR]] [--dry-run] [--secret --timeout --name]` | Connect or repair the Antigravity CLI through an `agentbus` plugin (no notifications; file roots default to the directory `agy` starts in). |
+| `uninstall [claude] [codex] [desktop] [antigravity] [--dry-run] [--forget-secret]` | Disconnect clients (default: all). |
 | `doctor [--live]` | Check the hub, client configuration and versions; `--live` runs each installed shim end to end. |
 | `groups list\|create\|lock\|unlock`, `groups delete G [--force --no-dump --dry-run --yes]` | Groups; delete takes everything in the group. |
 | `agents list\|release\|retire\|read-only\|inbox` | Identities. |
@@ -770,6 +803,7 @@ Set by `agentbus setup` (or, for `BUS_PUSH=claude`, by the `claude-bus` launcher
 |---|---|---|
 | `BUS_URL` | `http://127.0.0.1:8765` | |
 | `BUS_SECRET` | *(required, ≥ 32 characters)* | One per installation. |
+| `BUS_SECRET_FILE` | unset | Absolute path of a file holding the secret, used when `BUS_SECRET` is unset. Must not be readable by group or others (`chmod 600`). Setup uses it for the Antigravity CLI. |
 | `BUS_CLIENT_TIMEOUT_S` | `60` | The client's tool timeout; waits stay 15 s under it. Setup uses 600 (Claude Desktop: 60). |
 | `BUS_HEARTBEAT_S` | `20` | |
 | `BUS_DEFAULT_GROUP` | `default` | The group `join` uses when none is given. |
@@ -779,4 +813,5 @@ Set by `agentbus setup` (or, for `BUS_PUSH=claude`, by the `claude-bus` launcher
 | `BUS_CODEX_BIN` | `codex` | The `codex` executable for `BUS_PUSH=codex`. |
 | `BUS_CODEX_APP_SERVER_SOCKET` | unset | Absolute Unix socket path for direct delivery in the Python shim with Codex push. |
 | `BUS_CLAUDE_DIRECT` | `0` | Set to `1` with Claude push to send batches with explicit confirmation in the Python shim. |
-| `BUS_FILE_ROOTS` | the client's start directory | Directories (`:`-separated) where `put_blob(path)` may read and `get_blob(save_to)` may write. Can't be empty; `/` allows everything. Setup leaves it unset, except for Claude Desktop (`--file-roots`); `doctor` shows it. |
+| `BUS_FILE_ROOTS` | the client's start directory | Directories (`:`-separated) where `put_blob(path)` may read and `get_blob(save_to)` may write. Can't be empty; `/` allows everything. Setup leaves it unset, except for Claude Desktop and `setup antigravity --file-roots`; `doctor` shows it. Relative paths are relative to the shim's working directory when that's inside a root, else to the first root. |
+| `BUS_FILE_ROOTS_FROM` | `cwd` | Where the default file root comes from when `BUS_FILE_ROOTS` is unset: `cwd`, the shim's working directory, or `pwd`, the `PWD` the client inherited from its shell (for clients that start the shim elsewhere; setup uses it for the Antigravity CLI). With `pwd` and no usable `PWD`, the file tools refuse. |

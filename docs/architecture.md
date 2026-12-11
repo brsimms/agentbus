@@ -22,7 +22,7 @@ why they work that way, and where each one lives in the code. For using agentbus
 ## Overview
 
 ```
-  agent client (Claude Code, Codex)          agent client
+  agent client (Claude Code, Codex, ...)     agent client
         │ MCP over stdio                           │
    ┌────▼─────┐                              ┌─────▼────┐
    │ bus-shim │ one per agent session        │ bus-shim │
@@ -378,6 +378,14 @@ directory the client started in). Peer messages are untrusted input to a model t
 tools. Checking a resolved path and then opening it by name can be raced, so files are opened by
 walking directory descriptors from `/` with `O_NOFOLLOW`. Files are created exclusively.
 
+A client may start the shim outside the session's directory (the Antigravity CLI starts it in its
+plugin's directory). The default root then comes from the `PWD` the client inherited
+(`BUS_FILE_ROOTS_FROM=pwd`), and relative paths resolve against the first root whenever the
+working directory isn't inside one, so they never mean the plugin directory. Without a usable
+`PWD` there are no roots and the file tools refuse: a guessed root could expose the wrong
+directory. MCP's `roots/list` would name the workspace, but under protocol 2026-07-28 the SDK has
+no back-channel for server-initiated requests, and the roots capability is deprecated there.
+
 ### Notifications (`shim/wake.py`)
 
 Notifications are optional (`BUS_PUSH=off|claude|codex`). The inbox is the source of truth. A
@@ -431,6 +439,15 @@ anything, so an interrupted run is finished by the next one.
 - Codex's TOML is edited textually, then the whole result is parsed and compared before writing.
 - Claude Desktop's JSON is read, changed and written back. It has no notifications and must be given
   file roots. Setup refuses it on Windows, where the shim hasn't been ported.
+- The Antigravity CLI gets an `agentbus` plugin, written under `~/.agentbus/clients/antigravity/`
+  and installed with `agy plugin install`. Antigravity copies the plugin into its own directory and
+  owns the copy, so setup never edits Antigravity's files. It compares the installed copy and
+  reinstalls on any difference. The secret stays out of the plugin, so it isn't copied into a
+  directory Antigravity manages and changing it needs no reinstall: the shim reads
+  `BUS_SECRET_FILE`, a mode-600 file next to setup's plugin.
+- The Antigravity CLI has no notifications. Its terms allow MCP servers, hooks and plugins, but
+  waking an idle conversation from outside (`agentapi send-message`) isn't clearly allowed on
+  consumer plans. [Roadmap](roadmap.md) has the options that remain.
 
 Setup carries over settings it doesn't own, never overwrites a launcher it didn't write, and never
 prints a secret.

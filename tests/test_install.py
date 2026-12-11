@@ -718,11 +718,14 @@ def test_doctor_live_flags_an_unconfigured_client_timeout(home, tmp_path, monkey
 
 def test_doctor_reports_client_versions(home, monkeypatch):
     monkeypatch.setattr(
-        cli, "_client_version", lambda c: {"claude": "2.1.285", "codex": "0.161.0"}[c]
+        cli,
+        "_client_version",
+        lambda c: {"claude": "2.1.285", "codex": "0.161.0", "agy": "1.5.27"}[c],
     )
     r = runner.invoke(cli.app, ["--url", "http://127.0.0.1:1", "doctor"])
     assert "[ok  ] Claude Code 2.1.285 (client behavior verified 2026-10-05)" in r.output
     assert "[warn] Codex 0.161.0: client behavior was verified against 0.160.0" in r.output
+    assert "[ok  ] Antigravity CLI 1.5.27 (client behavior verified 2026-12-09)" in r.output
     assert "docs/client-behavior.md" in r.output
 
 
@@ -1056,3 +1059,326 @@ def test_doctor_live_runs_the_desktop_shim(home, roots, tmp_path, monkeypatch):
         assert secret not in out
     r = runner.invoke(cli.app, ["--url", "http://127.0.0.1:1", "--token", "t", "doctor"])
     assert "Claude Desktop live" not in r.output
+
+
+# Antigravity CLI
+
+
+class FakeAgy:
+    """`agy plugin install DIR | uninstall NAME | list --json | enable/disable NAME`, the way
+    Antigravity CLI 1.5.27 does them: install copies DIR (permissions included) into its plugins
+    directory, uninstall succeeds even when nothing is installed."""
+
+    def __init__(self, home: Path) -> None:
+        self.plugins = home / ".gemini/config/plugins"
+        self.disabled: set[str] = set()
+        self.calls: list[list[str]] = []
+        self.fail_install = False
+
+    def run(self, args: list[str]) -> tuple[bool, str, str]:
+        import shutil
+
+        self.calls.append(args)
+        assert args[0] == "plugin", args
+        if args[1] == "install":
+            src = Path(args[2])
+            if self.fail_install or not (src / "plugin.json").exists():
+                return False, "", "Error: install failed"
+            dest = self.plugins / src.name
+            shutil.rmtree(dest, ignore_errors=True)
+            shutil.copytree(src, dest)
+            return True, f"  [ok]    {src.name}\n  Installed to {dest}", ""
+        if args[1] == "uninstall":
+            shutil.rmtree(self.plugins / args[2], ignore_errors=True)
+            self.disabled.discard(args[2])
+            return True, f'Uninstalled plugin "{args[2]}"', ""
+        if args[1] in ("enable", "disable"):
+            (self.disabled.discard if args[1] == "enable" else self.disabled.add)(args[2])
+            return True, "", ""
+        if args[1:] == ["list", "--json"]:
+            found = [
+                {"name": d.name, "enabled": d.name not in self.disabled,
+                 "version": json.loads((d / "plugin.json").read_text()).get("version"),
+                 "source": "antigravity", "path": str(d)}
+                for d in sorted(self.plugins.iterdir())
+            ] if self.plugins.exists() else []  # fmt: skip
+            return True, json.dumps(found), ""
+        raise AssertionError(args)
+
+    def installed(self) -> Path:
+        return self.plugins / "agentbus"
+
+    def entry(self, name: str = "bus") -> dict | None:
+        cfg = self.installed() / "mcp_config.json"
+        return json.loads(cfg.read_text())["mcpServers"].get(name) if cfg.exists() else None
+
+
+@pytest.fixture
+def agy(home: Path, monkeypatch) -> FakeAgy:
+    fake = FakeAgy(home)
+    monkeypatch.setattr(install, "_agy", fake.run)
+    real_which = install.shutil.which
+    monkeypatch.setattr(
+        install.shutil, "which", lambda n, *a, **k: "/bin/agy" if n == "agy" else real_which(n)
+    )
+    return fake
+
+
+def secret_file(home: Path) -> Path:
+    return home / ".agentbus/clients/antigravity/secret"
+
+
+def test_antigravity_fresh_install_then_rerun_changes_nothing(home, agy):
+    r = setup("antigravity")
+    assert "[done] Antigravity CLI: installed the agentbus plugin" in r.output, r.output
+    assert "Restart Antigravity CLI sessions" in r.output
+    secret = saved(home, "antigravity")
+    assert secret_file(home).read_text() == secret + "\n"
+    assert secret_file(home).stat().st_mode & 0o777 == 0o600
+    assert agy.entry() == {
+        "command": SHIM,
+        "args": [],
+        "env": {
+            "BUS_URL": "http://127.0.0.1:8765",
+            "BUS_SECRET_FILE": str(secret_file(home)),
+            "BUS_CLIENT_TIMEOUT_S": "600",
+            "BUS_FILE_ROOTS_FROM": "pwd",
+        },
+        "timeoutSeconds": 600,
+    }
+    manifest = json.loads((agy.installed() / "plugin.json").read_text())
+    assert manifest["name"] == "agentbus" and manifest["version"]
+    # the secret is never in the plugin Antigravity copies into its own directory
+    for f in agy.installed().iterdir():
+        assert secret not in f.read_text()
+    assert secret not in r.output
+    calls = len(agy.calls)
+    r = setup("antigravity")
+    assert "[ok  ] Antigravity CLI: the agentbus plugin is up to date" in r.output, r.output
+    assert [c for c in agy.calls[calls:] if c[1] != "list"] == []  # nothing reinstalled
+
+
+def test_antigravity_dry_run_changes_nothing(home, agy):
+    r = setup("antigravity", "--dry-run")
+    assert "[todo] Antigravity CLI: install the agentbus plugin" in r.output, r.output
+    assert "dry run: nothing changed" in r.output
+    assert not (home / ".agentbus").exists() and not agy.installed().exists()
+
+
+def test_antigravity_repairs_the_plugin_and_secret_file(home, agy):
+    setup("antigravity", "--timeout", "300")
+    secret = saved(home, "antigravity")
+    # a stale shim path and an extra setting of the user's in the installed copy
+    cfg = agy.installed() / "mcp_config.json"
+    doc = json.loads(cfg.read_text())
+    doc["mcpServers"]["bus"]["command"] = "/old/venv/bin/bus-shim"
+    doc["mcpServers"]["bus"]["env"]["MINE"] = "1"
+    cfg.write_text(json.dumps(doc))
+    secret_file(home).unlink()
+    r = setup("antigravity")
+    assert "[done] Antigravity CLI: reinstalled the agentbus plugin" in r.output, r.output
+    assert "command" in r.output and SECRET not in r.output
+    e = agy.entry()
+    assert e["command"] == SHIM and e["env"]["MINE"] == "1"
+    assert e["timeoutSeconds"] == 300 and e["env"]["BUS_CLIENT_TIMEOUT_S"] == "300"  # kept
+    assert secret_file(home).read_text() == secret + "\n"  # restored from the saved state
+    secret_file(home).chmod(0o644)
+    r = setup("antigravity")
+    assert secret_file(home).stat().st_mode & 0o777 == 0o600
+    assert saved(home, "antigravity") == secret
+
+
+def test_antigravity_stray_secret_in_the_plugin_is_removed(home, agy):
+    setup("antigravity")
+    cfg = agy.installed() / "mcp_config.json"
+    doc = json.loads(cfg.read_text())
+    doc["mcpServers"]["bus"]["env"]["BUS_SECRET"] = SECRET
+    cfg.write_text(json.dumps(doc))
+    r = setup("antigravity")
+    assert "reinstalled" in r.output and SECRET not in r.output
+    assert "BUS_SECRET" not in agy.entry()["env"]
+
+
+def test_antigravity_explicit_secret_and_file_roots(home, agy):
+    work = home / "work"
+    work.mkdir()
+    setup("antigravity", "--secret", SECRET, "--file-roots", "~/work")
+    assert secret_file(home).read_text() == SECRET + "\n"
+    assert agy.entry()["env"]["BUS_FILE_ROOTS"] == str(work.resolve())
+    setup("antigravity")
+    assert agy.entry()["env"]["BUS_FILE_ROOTS"] == str(work.resolve())  # kept
+    r = setup("antigravity", "--file-roots", str(home / "missing"), ok=False)
+    assert r.exit_code == 1 and "not a directory" in r.output
+
+
+def test_antigravity_needs_agy_and_refuses_push(home, monkeypatch):
+    real_which = install.shutil.which
+    monkeypatch.setattr(
+        install.shutil, "which", lambda n, *a, **k: None if n == "agy" else real_which(n)
+    )
+    r = setup("antigravity", ok=False)
+    assert r.exit_code == 1 and "`agy` is not on PATH" in r.output
+    assert not (home / ".agentbus").exists()
+    r = setup("antigravity", "--push", ok=False)
+    assert r.exit_code != 0 and "can't wake" in r.output
+
+
+def test_antigravity_failed_install_is_reported_and_completed_later(home, agy):
+    agy.fail_install = True
+    r = setup("antigravity", ok=False)
+    assert r.exit_code == 1 and "`agy plugin install` failed" in r.output
+    secret = saved(home, "antigravity")  # the plan was saved first
+    agy.fail_install = False
+    r = setup("antigravity")
+    assert "completing the interrupted setup" in r.output, r.output
+    assert saved(home, "antigravity") == secret and agy.entry() is not None
+
+
+def test_antigravity_interrupted_secret_change_is_completed(home, agy, monkeypatch):
+    setup("antigravity")
+    old = saved(home, "antigravity")
+    real_sync = install._sync_secret_file
+
+    def crash(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(install, "_sync_secret_file", crash)
+    runner.invoke(cli.app, ["setup", "antigravity", "--secret", SECRET])
+    assert saved(home, "antigravity") == SECRET  # the plan was saved first
+    assert secret_file(home).read_text() == old + "\n"
+    monkeypatch.setattr(install, "_sync_secret_file", real_sync)
+    r = setup("antigravity")
+    assert "completing the interrupted setup" in r.output, r.output
+    assert saved(home, "antigravity") == SECRET
+    assert secret_file(home).read_text() == SECRET + "\n"
+
+
+def test_antigravity_unreadable_secret_file_is_replaced(home, agy):
+    setup("antigravity")
+    secret = saved(home, "antigravity")
+    secret_file(home).chmod(0)
+    r = setup("antigravity", "--dry-run")
+    assert "[todo] Antigravity CLI: write the secret file" in r.output, r.output
+    r = setup("antigravity")
+    assert "[done] Antigravity CLI: wrote the secret file" in r.output, r.output
+    assert secret_file(home).stat().st_mode & 0o777 == 0o600
+    assert secret_file(home).read_text() == secret + "\n"
+
+
+def test_antigravity_disabled_plugin_is_reported(home, agy):
+    setup("antigravity")
+    agy.disabled.add("agentbus")
+    r = setup("antigravity", ok=False)
+    assert "agy plugin enable agentbus" in r.output and r.exit_code == 1
+
+
+def test_antigravity_uninstall_and_forget(home, agy):
+    setup("antigravity")
+    r = runner.invoke(cli.app, ["uninstall", "antigravity", "--dry-run"])
+    assert "[todo] Antigravity CLI: remove the agentbus plugin" in r.output
+    assert agy.installed().exists()
+    r = runner.invoke(cli.app, ["uninstall", "antigravity"])
+    assert r.exit_code == 0 and "[done] Antigravity CLI: removed the agentbus plugin" in r.output
+    assert not agy.installed().exists() and secret_file(home).exists()
+    secret = saved(home, "antigravity")
+    setup("antigravity")  # a reinstall resumes the same secret
+    assert secret_file(home).read_text() == secret + "\n"
+    r = runner.invoke(cli.app, ["uninstall", "antigravity", "--forget-secret"])
+    assert r.exit_code == 0, r.output
+    assert not (home / ".agentbus/clients/antigravity.json").exists()
+    assert not secret_file(home).exists()
+    r = runner.invoke(cli.app, ["uninstall", "antigravity"])
+    assert r.exit_code == 0 and "[done]" not in r.output
+
+
+def test_antigravity_uninstall_only_removes_the_named_server(home, agy):
+    setup("antigravity")
+    r = runner.invoke(cli.app, ["uninstall", "antigravity", "--name", "other"])
+    assert r.exit_code == 0, r.output
+    assert "no MCP server `other` in the agentbus plugin" in r.output
+    assert agy.installed().exists()
+    # a broken plugin is still removed: it can't be checked, and it's agentbus's own
+    (agy.installed() / "mcp_config.json").write_text("{")
+    r = runner.invoke(cli.app, ["uninstall", "antigravity", "--name", "other"])
+    assert "[done] Antigravity CLI: removed the agentbus plugin" in r.output, r.output
+    assert not agy.installed().exists()
+
+
+def test_doctor_reports_antigravity(home, agy, monkeypatch):
+    monkeypatch.setattr(cli, "_client_version", lambda command: None)
+    monkeypatch.setattr(cli, "DESKTOP_PLIST", home / "missing.plist")
+    url = "http://127.0.0.1:1"
+    r = runner.invoke(cli.app, ["--url", url, "doctor"])
+    assert "Antigravity CLI" not in r.output  # optional: silent when not set up
+    r = runner.invoke(cli.app, ["--url", url, "setup", "antigravity"])
+    assert r.exit_code == 0, r.output
+    r = runner.invoke(cli.app, ["--url", url, "doctor"])
+    out = r.output
+    assert "[ok  ] Antigravity CLI [bus]: configured (waits up to 585s)" in out, out
+    assert (
+        "Antigravity CLI [bus]: file roots: the directory the client is started in (its $PWD" in out
+    )
+    assert "agentbus setup antigravity" not in out  # nothing to repair
+    secret_file(home).chmod(0o644)
+    agy.disabled.add("agentbus")
+    out = runner.invoke(cli.app, ["--url", url, "doctor"]).output
+    assert "[FAIL] Antigravity CLI [bus]: BUS_SECRET_FILE" in out and "chmod 600" in out
+    assert "[FAIL] Antigravity CLI: the agentbus plugin is disabled" in out
+    assert "`agentbus setup antigravity`" in out
+    cfg = agy.installed() / "mcp_config.json"
+    doc = json.loads(cfg.read_text())
+    doc["mcpServers"]["bus"]["timeoutSeconds"] = 120
+    cfg.write_text(json.dumps(doc))
+    out = runner.invoke(cli.app, ["--url", url, "doctor"]).output
+    assert "exceeds the client's tool timeout 120s" in out
+    del doc["mcpServers"]["bus"]["timeoutSeconds"]  # Antigravity's default: 180 s
+    cfg.write_text(json.dumps(doc))
+    out = runner.invoke(cli.app, ["--url", url, "doctor"]).output
+    assert "exceeds the client's tool timeout 180s" in out
+    doc["mcpServers"]["bus"]["timeoutSeconds"] = 0  # Antigravity: 0 keeps the default
+    cfg.write_text(json.dumps(doc))
+    out = runner.invoke(cli.app, ["--url", url, "doctor"]).output
+    assert "exceeds the client's tool timeout 180s" in out, out
+    doc["mcpServers"]["bus"]["timeoutSeconds"] = -1  # Antigravity: no limit
+    cfg.write_text(json.dumps(doc))
+    out = runner.invoke(cli.app, ["--url", url, "doctor"]).output
+    assert "exceeds the client's tool timeout" not in out and "timeoutSeconds" not in out, out
+    doc["mcpServers"]["bus"]["timeoutSeconds"] = "soon"
+    cfg.write_text(json.dumps(doc))
+    out = runner.invoke(cli.app, ["--url", url, "doctor"]).output
+    assert "[FAIL] Antigravity CLI [bus]: timeoutSeconds='soon' is not a number" in out, out
+    doc["mcpServers"]["bus"]["timeoutSeconds"] = 600
+    doc["mcpServers"]["bus"]["env"]["BUS_FILE_ROOTS_FROM"] = "home"
+    cfg.write_text(json.dumps(doc))
+    out = runner.invoke(cli.app, ["--url", url, "doctor"]).output
+    assert "[FAIL] Antigravity CLI [bus]: BUS_FILE_ROOTS_FROM='home' is not cwd or pwd" in out
+    doc["mcpServers"]["bus"]["env"]["BUS_FILE_ROOTS_FROM"] = ""  # the shim's default, cwd
+    cfg.write_text(json.dumps(doc))
+    out = runner.invoke(cli.app, ["--url", url, "doctor"]).output
+    assert "BUS_FILE_ROOTS_FROM" not in out, out
+    import shutil
+
+    shutil.rmtree(agy.installed())
+    out = runner.invoke(cli.app, ["--url", url, "doctor"]).output
+    assert "[warn] Antigravity CLI: the agentbus plugin isn't installed" in out
+
+
+def test_doctor_live_runs_the_antigravity_shim(home, agy, tmp_path, monkeypatch):
+    from tests.hubproc import running_hub
+
+    monkeypatch.setattr(cli, "_client_version", lambda command: None)
+    monkeypatch.setattr(cli, "DESKTOP_PLIST", home / "missing.plist")
+    with running_hub(tmp_path / "hub") as hub:
+        r = runner.invoke(cli.app, ["--url", hub.url, "setup", "antigravity"])
+        assert r.exit_code == 0, r.output
+        secret = saved(home, "antigravity")
+        r = runner.invoke(cli.app, ["--url", hub.url, "--token", "t", "doctor", "--live"])
+        out = r.output
+        assert "[ok  ] Antigravity CLI live: handshake" in out, out
+        assert "[ok  ] Antigravity CLI live: join as doctor/doctor-" in out
+        assert "[ok  ] Antigravity CLI live: message delivered" in out
+        assert "[ok  ] Antigravity CLI live: waits up to 540s" in out
+        assert "[ok  ] Antigravity CLI live: delivery acked" in out
+        # Antigravity stops its MCP servers by closing stdin, not with a signal
+        assert "[ok  ] Antigravity CLI live: session ended on stdin close" in out
+        assert secret not in out

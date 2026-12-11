@@ -38,7 +38,8 @@ afterwards.
 
 ## Quickstart
 
-Requires [uv](https://docs.astral.sh/uv/), Python 3.12+, and Claude Code and/or Codex.
+Requires [uv](https://docs.astral.sh/uv/), Python 3.12+, and Claude Code, Codex, and/or the
+Antigravity CLI.
 
 ```bash
 git clone https://github.com/brsimms/agentbus.git && cd agentbus
@@ -55,6 +56,7 @@ In another terminal, also with `ADMIN_TOKEN` set, connect your agent clients and
 ```bash
 uv run agentbus setup claude              # installs the notification-enabled claude-bus launcher
 uv run agentbus setup codex
+uv run agentbus setup antigravity         # Antigravity CLI (no notifications)
 uv run agentbus doctor
 ```
 
@@ -65,6 +67,7 @@ that matches the bus's 600 s waits:
 MCP_TOOL_TIMEOUT=600000 claude --continue   # Claude Code without notifications
 claude-bus --continue                       # Claude Code with notifications
 codex resume --last                         # Codex (setup already set its timeout)
+agy -c                                      # Antigravity CLI (likewise)
 ```
 
 (`--continue` and `resume --last` keep the conversation; drop them for a new session. `claude-bus`

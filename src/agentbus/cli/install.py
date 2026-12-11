@@ -14,6 +14,11 @@ What it manages, per client:
   re-parsing the whole file before writing, with a backup).
 - Claude Desktop: `mcpServers.<name>` in claude_desktop_config.json (read-modify-write of the
   JSON, with a backup). No notifications; file roots are required.
+- Antigravity CLI: an `agentbus` plugin holding the MCP server, written under
+  ~/.agentbus/clients/antigravity/ and installed with `agy plugin install` (Antigravity copies it
+  and owns the copy). The secret stays out of the plugin, so it lives only in setup's private
+  files and changing it needs no reinstall: the shim reads it from BUS_SECRET_FILE. No
+  notifications.
 - All: the saved installation state, ~/.agentbus/clients/<client>.json (mode 600): the secret,
   settings and the complete entry setup is about to install, written *before* any config change.
   A run interrupted half-way (or a config that was lost) is completed from it on the next run,
@@ -46,8 +51,16 @@ DEFAULT_URL = "http://127.0.0.1:8765"
 DEFAULT_TIMEOUT_S = 600
 # Claude Desktop's tool timeout is unverified, so it gets the shim's own default.
 DESKTOP_TIMEOUT_S = 60
-CLIENTS = ("claude", "codex", "desktop")
-LABELS = {"claude": "Claude Code", "codex": "Codex", "desktop": "Claude Desktop"}
+# Antigravity's MCP tool timeout when the entry has no `timeoutSeconds`.
+AGY_DEFAULT_TOOL_TIMEOUT_S = 180
+PLUGIN_NAME = "agentbus"
+CLIENTS = ("claude", "codex", "desktop", "antigravity")
+LABELS = {
+    "claude": "Claude Code",
+    "codex": "Codex",
+    "desktop": "Claude Desktop",
+    "antigravity": "Antigravity CLI",
+}
 
 LAUNCHER_MARK = "# written by `agentbus setup claude --push`"
 DEFAULT_LAUNCHER = Path("~/.local/bin/claude-bus")
@@ -89,6 +102,15 @@ def desktop_config_path() -> Path:
 
 def state_path(client: str) -> Path:
     return Path.home() / ".agentbus" / "clients" / f"{client}.json"
+
+
+def antigravity_dir() -> Path:
+    """Setup's own files for Antigravity: the secret file and the plugin it installs."""
+    return state_path("antigravity").parent / "antigravity"
+
+
+def antigravity_secret_path() -> Path:
+    return antigravity_dir() / "secret"
 
 
 # results
@@ -264,9 +286,13 @@ def resolve(
     push: bool | None,
     report: Report,
     default_timeout_s: int = DEFAULT_TIMEOUT_S,
+    current_secret: str | None = None,
 ) -> Settings | None:
-    """Flags win; then the baseline (live config, else saved state); then defaults (a new
-    secret and notifications on for a fresh install)."""
+    """Apply explicit flags, then the baseline, then defaults for a fresh install.
+
+    Fresh Claude Code and Codex setups enable notifications by default.
+    `current_secret` comes from the live Antigravity installation's secret file.
+    """
     env = _env(base.entry)
     saved = (base.saved or {}).get("settings") or {}
     if secret is not None:
@@ -274,6 +300,8 @@ def resolve(
             report.error(problem)
             return None
         chosen = secret
+    elif _usable_secret(current_secret):
+        chosen = current_secret  # type: ignore[assignment]
     elif _usable_secret(env.get("BUS_SECRET")):
         chosen = env["BUS_SECRET"]
     elif _usable_secret(saved.get("secret")):
@@ -886,15 +914,17 @@ def _desktop_roots(flag: str | None, base: dict[str, Any] | None, report: Report
     return None
 
 
-def _desktop_platform_ok(report: Report) -> bool:
+def _platform_ok(label: str, report: Report) -> bool:
     if sys.platform != "win32":
         return True
     # The shim is bus-shim.exe there and the file writes use POSIX modes; none of it is built
     # or verified yet.
-    report.error(
-        "Claude Desktop: Windows isn't supported yet (agentbus's shim hasn't been ported to it)"
-    )
+    report.error(f"{label}: Windows isn't supported yet (agentbus's shim hasn't been ported to it)")
     return False
+
+
+def _desktop_platform_ok(report: Report) -> bool:
+    return _platform_ok("Claude Desktop", report)
 
 
 def _desktop_doc(report: Report) -> dict[str, Any] | None:
@@ -985,6 +1015,203 @@ def setup_desktop(
                 "notifications: ask it to `read` the bus when you expect messages."
             )
     mark_complete("desktop", report, apply)
+    return report
+
+
+# Antigravity CLI
+
+AGY = "Antigravity CLI"
+# Keys of an Antigravity MCP entry that select or configure a transport (`serverUrl` is its
+# legacy spelling of `url`).
+AGY_TRANSPORT_KEYS = ("command", "args", "url", "serverUrl", "headers", "type", "timeoutSeconds")
+
+
+def _agy(args: list[str]) -> tuple[bool, str, str]:
+    """Run `agy ARGS`: (succeeded, stdout, stderr)."""
+    proc = subprocess.run(["agy", *args], capture_output=True, text=True)
+    return proc.returncode == 0, proc.stdout.strip(), proc.stderr.strip()
+
+
+def antigravity_entry(
+    s: Settings, roots: str | None, base: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """The plugin's MCP server entry. No secret: the shim reads it from BUS_SECRET_FILE.
+    Antigravity starts the shim in the plugin's directory, so the file roots come from the PWD
+    it inherits (the directory `agy` was started in) unless BUS_FILE_ROOTS says otherwise."""
+    keep = {k: v for k, v in (base or {}).items() if k not in (*AGY_TRANSPORT_KEYS, "env")}
+    managed = {
+        "BUS_URL": s.url,
+        "BUS_SECRET_FILE": str(antigravity_secret_path()),
+        "BUS_CLIENT_TIMEOUT_S": str(s.timeout_s),
+        "BUS_FILE_ROOTS_FROM": "pwd",
+    } | ({"BUS_FILE_ROOTS": roots} if roots else {})
+    env = _merged_env(base, managed)  # also drops a stray BUS_SECRET
+    return keep | {
+        "command": str(shim_path()), "args": [], "env": env, "timeoutSeconds": s.timeout_s,
+    }  # fmt: skip
+
+
+def antigravity_plugin(name: str, entry: dict[str, Any]) -> dict[str, str]:
+    """The plugin's files, by name."""
+    from importlib.metadata import version
+
+    manifest = {
+        "name": PLUGIN_NAME,
+        "version": version("agentbus"),
+        "description": "agentbus: messages between coding agents (the bus MCP server).",
+    }
+    return {
+        "plugin.json": json.dumps(manifest, indent=2) + "\n",
+        "mcp_config.json": json.dumps({"mcpServers": {name: entry}}, indent=2) + "\n",
+    }
+
+
+def agy_plugin(report: Report) -> tuple[bool, dict[str, Any] | None]:
+    """(could ask, the installed agentbus plugin from `agy plugin list --json`, or None)."""
+    ok, out, err = _agy(["plugin", "list", "--json"])
+    try:
+        plugins = json.loads(out) if ok else None
+    except ValueError:
+        plugins = None
+    if not isinstance(plugins, list):
+        report.error(f"{AGY}: `agy plugin list --json` failed: {err or out or 'no output'}")
+        return False, None
+    found = [p for p in plugins if isinstance(p, dict) and p.get("name") == PLUGIN_NAME]
+    return True, (found[0] if found else None)
+
+
+def _installed_files(info: dict[str, Any] | None) -> dict[str, str | None]:
+    path = Path(str((info or {}).get("path") or "/nonexistent"))
+    out: dict[str, str | None] = {}
+    for f in ("plugin.json", "mcp_config.json"):
+        try:
+            out[f] = (path / f).read_text()
+        except OSError:
+            out[f] = None
+    return out
+
+
+def _agy_servers(info: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The installed plugin's `mcpServers`, or None (missing or unreadable)."""
+    try:
+        servers = json.loads(_installed_files(info)["mcp_config.json"] or "")["mcpServers"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return servers if isinstance(servers, dict) else None
+
+
+def installed_agy_entry(info: dict[str, Any] | None, name: str) -> dict[str, Any] | None:
+    """The bus entry in the installed plugin, or None (missing or unreadable)."""
+    entry = (_agy_servers(info) or {}).get(name)
+    return entry if isinstance(entry, dict) else None
+
+
+def _read_private(path: Path) -> str | None:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return None
+
+
+def _sync_secret_file(secret: str, report: Report, apply: bool) -> None:
+    path = antigravity_secret_path()
+    try:
+        if path.read_text() == secret + "\n" and path.stat().st_mode & 0o777 == 0o600:
+            return
+    except (OSError, UnicodeDecodeError):
+        pass  # missing or unreadable: rewrite it
+    if not apply:
+        report.plan(f"{AGY}: write the secret file {path} (mode 600)")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.parent.chmod(0o700)
+    _atomic_write(path, secret + "\n", 0o600)
+    report.fixed(f"{AGY}: wrote the secret file {path} (mode 600)")
+
+
+def setup_antigravity(
+    *,
+    name: str,
+    url: str | None,
+    secret: str | None,
+    timeout_s: int | None,
+    file_roots: str | None,
+    apply: bool,
+) -> Report:
+    report = Report()
+    if not _platform_ok(AGY, report) or not _shim_ok(report):
+        return report
+    if shutil.which("agy") is None:
+        report.error(f"{AGY}: `agy` is not on PATH; install it (or fix PATH), then re-run setup")
+        return report
+    asked, info = agy_plugin(report)
+    if not asked:
+        return report
+    existing = installed_agy_entry(info, name)
+    saved = load_state("antigravity")
+    saved_entry = (saved or {}).get("config")
+    if _pending(saved) and isinstance(saved_entry, dict):
+        base = Baseline(saved_entry, "pending", saved)
+        report.ok(f"{AGY}: completing the interrupted setup saved in {state_path('antigravity')}")
+    elif existing is not None:
+        base = Baseline(existing, "config", saved)
+    elif isinstance(saved_entry, dict):
+        base = Baseline(saved_entry, "saved", saved)
+        if info is None:
+            report.ok(f"{AGY}: restoring the installation from {state_path('antigravity')}")
+    else:
+        base = Baseline(None, "none", saved)
+    roots = None
+    if file_roots is not None:
+        roots, problem = _check_roots(file_roots)
+        if problem:
+            report.error(f"{AGY}: --file-roots: {problem}")
+            return report
+    # The secret file belongs to the live installation. A pending setup or a restore from the
+    # saved state uses the saved secret, which may be one the file hasn't caught up with yet.
+    current = _read_private(antigravity_secret_path()) if base.source == "config" else None
+    s = resolve(
+        "antigravity", base, False,
+        url=url, secret=secret, timeout_s=timeout_s, push=False,
+        report=report, current_secret=current,
+    )  # fmt: skip
+    if s is None:
+        return report
+    desired = antigravity_entry(s, roots, base.entry)
+    save_state("antigravity", s, desired, report, apply)  # first, as for the others
+    _sync_secret_file(s.secret, report, apply)
+    files = antigravity_plugin(name, desired)
+    if _installed_files(info) == files:
+        report.ok(f"{AGY}: the agentbus plugin is up to date")
+    else:
+        source = antigravity_dir() / PLUGIN_NAME
+        what = "install" if info is None else "reinstall"
+        detail = "" if existing is None else ": " + ", ".join(_diff(existing, desired) or ["files"])
+        if not apply:
+            report.plan(f"{AGY}: {what} the agentbus plugin (agy plugin install {source}){detail}")
+        else:
+            for fname, text in files.items():
+                _atomic_write(source / fname, text, 0o600)
+            ok, out, err = _agy(["plugin", "install", str(source)])
+            _, info = agy_plugin(Report())
+            if ok and _installed_files(info) == files:
+                report.fixed(f"{AGY}: {what}ed the agentbus plugin{detail}")
+                report.notes.append(
+                    "Restart Antigravity CLI sessions to pick it up (`agy -c` continues the last "
+                    "conversation). It has no notifications: agents wait for replies with "
+                    "`read(wait=true)`. Antigravity asks before each bus tool call unless you "
+                    f"allow them, e.g. `mcp({PLUGIN_NAME}_{name}/*)` in its permission settings."
+                )
+            else:
+                report.error(
+                    f"{AGY}: `agy plugin install` failed: "
+                    + _redact(err or out or "the installed plugin doesn't match", s.secret)
+                )
+    if info is not None and info.get("enabled") is False:
+        report.error(
+            f"{AGY}: the agentbus plugin is disabled; run `agy plugin enable {PLUGIN_NAME}`"
+        )
+    mark_complete("antigravity", report, apply)
     return report
 
 
@@ -1082,8 +1309,44 @@ def uninstall_desktop(*, name: str, apply: bool) -> Report:
     return report
 
 
+def uninstall_antigravity(*, name: str, apply: bool) -> Report:
+    """Removes the whole agentbus plugin (setup puts only the bus server in it), unless it holds
+    a different server than `name`. Setup's own copy of the plugin and the secret file stay with
+    the saved state, like the other clients' secrets."""
+    report = Report()
+    if not _platform_ok(AGY, report):
+        return report
+    if shutil.which("agy") is None:
+        report.ok(f"{AGY}: `agy` is not on PATH; nothing to remove")
+        return report
+    asked, info = agy_plugin(report)
+    if not asked:
+        return report
+    if info is None:
+        report.ok(f"{AGY}: no agentbus plugin installed")
+    elif _agy_servers(info) is not None and installed_agy_entry(info, name) is None:
+        report.ok(f"{AGY}: no MCP server `{name}` in the agentbus plugin; left it installed")
+    elif not apply:
+        report.plan(f"{AGY}: remove the agentbus plugin (agy plugin uninstall {PLUGIN_NAME})")
+    else:
+        ok, out, err = _agy(["plugin", "uninstall", PLUGIN_NAME])
+        _, after = agy_plugin(Report())
+        if ok and after is None:
+            report.fixed(f"{AGY}: removed the agentbus plugin")
+        else:
+            report.error(f"{AGY}: `agy plugin uninstall {PLUGIN_NAME}` failed: {err or out}")
+    return report
+
+
 def forget_state(client: str, apply: bool, report: Report) -> None:
     path = state_path(client)
+    extra = antigravity_dir() if client == "antigravity" else None
+    if extra is not None and extra.exists():
+        if not apply:
+            report.plan(f"delete {extra} (the secret file and setup's copy of the plugin)")
+        else:
+            shutil.rmtree(extra)
+            report.fixed(f"deleted {extra}")
     if not path.exists():
         return
     if not apply:

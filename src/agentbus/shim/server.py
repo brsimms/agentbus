@@ -241,6 +241,13 @@ class Shim:
         and these tools are how an agent could be talked into uploading or dropping files
         anywhere. This is the early, readable check; the open itself (`fsroots`) re-enforces
         it against directories that change in between."""
+        if not self.config.file_roots:
+            raise ToolError(
+                f"file_roots_unavailable: this session has no file roots "
+                f"({self.config.file_roots_problem or 'none configured'}), so the bus can't "
+                "read or write files here. Pass text with `content`, or ask the user to set "
+                "BUS_FILE_ROOTS"
+            )
         try:
             return fsroots.locate(self.config.file_roots, path, new_file=new_file)
         except fsroots.OutsideRoots:

@@ -1,10 +1,14 @@
 """Turn `capture_proxy.py` logs into the redacted handshake fixtures in tests/shim/fixtures/.
 
-    uv run python tools/client-probes/make_fixtures.py CAPTURE_DIR CLAUDE_VERSION CODEX_VERSION
+    uv run python tools/client-probes/make_fixtures.py CAPTURE_DIR CLAUDE_VERSION CODEX_VERSION \
+        [AGY_VERSION]
+
+Each client's capture is CAPTURE_DIR/<fixture name>.jsonl. A client whose version isn't given is
+skipped, so its existing fixture is kept.
 
 Keeps only the client's frames, in order, through the first `tools/call` (join). Ids that
-identify this machine or session (Claude tool-use ids, Codex call/session/turn/item ids, the
-model and the turn time) become
+identify this machine or session (Claude tool-use ids, Codex call/session/turn/item ids,
+Antigravity conversation ids and progress tokens, the model and the turn time) become
 stable placeholders with the same shape; paths become <path>. Client names, versions,
 capabilities and protocol versions are kept: they're what the tests are about.
 """
@@ -51,7 +55,9 @@ def frames(capture: Path) -> list[dict]:
     return out
 
 
-def main(capture_dir: str, claude_version: str, codex_version: str) -> None:
+def main(
+    capture_dir: str, claude_version: str, codex_version: str, agy_version: str | None = None
+) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     cases = [
         ("claude-plain", "Claude Code", claude_version, "off",
@@ -60,8 +66,13 @@ def main(capture_dir: str, claude_version: str, codex_version: str) -> None:
          "BUS_PUSH=claude: the shim refuses server/discover; Claude Code falls back to initialize"),
         ("codex", "Codex", codex_version, "codex",
          "Codex: classic initialize; the session id arrives in tools/call _meta (threadId)"),
+        ("antigravity", "Antigravity CLI", agy_version, "off",
+         "Antigravity CLI: protocol 2026-07-28 via server/discover; tools/call _meta carries "
+         "antigravity.google/conversation_id and root_conversation_id"),
     ]  # fmt: skip
     for name, client, version, push, note in cases:
+        if not version:
+            continue
         fixture = {
             "client": client,
             "version": version,
@@ -75,4 +86,4 @@ def main(capture_dir: str, claude_version: str, codex_version: str) -> None:
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:4])
+    main(*sys.argv[1:5])
