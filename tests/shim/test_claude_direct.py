@@ -2,6 +2,7 @@
 
 import json
 import shlex
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import pytest
 
 from agentbus.cli.install import launcher_script
 from tests.hubproc import running_hub
-from tests.shim.test_push_process import notices, peer
+from tests.shim.test_push_process import PEER_SECRET, notices, peer
 from tests.shim.test_shim_process import SHIM, RawShim, db, shim_env, wait_for
 
 
@@ -41,6 +42,25 @@ def test_default_claude_launcher_keeps_messages_readable_while_client_is_busy(tm
             shim.proc.stdin.close()
             code, stderr = shim.finish()
             assert code == 0, stderr
+
+
+def test_claude_can_read_queued_messages_after_join_before_direct_delivery(tmp_path: Path):
+    with running_hub(tmp_path) as hub, closing(peer(hub.url)) as lead:
+        with closing(peer(hub.url, "w1")) as previous:
+            previous.post("/v1/sessions/end").raise_for_status()
+        sent = lead.post("/v1/messages", json={"body": "while offline", "to": "w1", "queue": True})
+        sent.raise_for_status()
+        shim = RawShim(shim_env(hub.url, PEER_SECRET, BUS_PUSH="claude", BUS_CLAUDE_DIRECT="1"))
+        try:
+            shim.initialize()
+            shim.call("join", name="w1")
+            time.sleep(0.6)
+            messages = shim.call("read", compact=True)["messages"]
+            assert [message["id"] for message in messages] == [sent.json()["message_id"]]
+            assert not notices(shim)
+        finally:
+            shim.proc.stdin.close()
+            assert shim.finish()[0] == 0
 
 
 @pytest.mark.parametrize("confirm", [True, False])

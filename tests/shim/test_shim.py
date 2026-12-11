@@ -805,7 +805,7 @@ async def test_overlapping_reads_settle_their_own_deliveries(
         a_release.set()
         frame_a = await rev.response(a)
         assert frame_a["result"].get("isError") and not frame_b["result"].get("isError")
-        # Wait for both responses before checking the shim's local acknowledgments.
+        # The ack worker records its local results after the hub settles both leases.
         await eventually(lambda: bool(rev.shim.acks.acked and rev.shim.acks.cancelled))
         first, second = deliveries(hub)
         assert first["cancelled_at"] is not None and first["acked_at"] is None  # A's

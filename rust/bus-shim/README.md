@@ -4,6 +4,9 @@ This standalone Unix binary serves the same hub API as the Python shim. The inst
 `bus-shim` entry point stays on Python. Build and test the prototype from the repository root.
 Use that Python entry point for [direct inbox delivery](../../docs/guide.md#direct-inbox-delivery).
 
+The Rust shim batches arrivals for three seconds. The Python shim batches for 25 milliseconds.
+Both default to three seconds of bus inactivity before sending a notice.
+
 ```sh
 make check-rust
 uv run python rust/bus-shim/bench_startup.py --samples 20

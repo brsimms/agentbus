@@ -249,6 +249,7 @@ def test_fresh_setup_enables_push_when_clients_join(claude, tmp_path, monkeypatc
             r = runner.invoke(cli.app, ["--url", hub.url, "setup", client])
             assert r.exit_code == 0, r.output
         r = runner.invoke(cli.app, ["--url", hub.url, "--token", "t", "doctor", "--live"])
+        assert r.exit_code == 0, r.output
         for label, mode in (("Claude Code", "claude"), ("Codex", "codex")):
             assert f"[ok  ] {label} live: join as doctor/doctor-" in r.output
             assert f"(notifications: {mode})" in r.output
@@ -488,6 +489,22 @@ def test_codex_handles_dates_arrays_of_tables_and_multiline_strings(home):
 
 
 # interrupted repairs keep everything; permissions; odd keys; transports
+
+
+def test_existing_pull_only_configs_stay_pull_only_without_saved_state(home, claude):
+    claude.run(["claude", "mcp", "add-json", "bus", json.dumps(entry(SECRET)), "-s", "user"])
+    codex_cfg(home).parent.mkdir()
+    codex_cfg(home).write_text(
+        f"[mcp_servers.bus]\ncommand = {json.dumps(SHIM)}\n"
+        f'[mcp_servers.bus.env]\nBUS_SECRET = "{SECRET}"\n'
+    )
+    for client in ("claude", "codex"):
+        assert not install.state_path(client).exists()
+        setup(client)
+        assert install.load_state(client)["settings"]["push"] is False
+    assert not (home / ".local/bin/claude-bus").exists()
+    assert "BUS_PUSH" not in claude.entry()["env"]
+    assert "BUS_PUSH" not in tomllib.loads(codex_cfg(home).read_text())["mcp_servers"]["bus"]["env"]
 
 
 def test_interrupted_repair_restores_every_setting(home, claude):

@@ -91,10 +91,10 @@ After a successful `join`, check the inbox with `read(compact=true)` and keep re
 `has_more` is true. Use `history` in a read-only session, or full `read()` when you need complete
 message metadata.
 
-Optional notifications tell an idle agent that unread messages are waiting. The shim batches
-arrivals for 25 milliseconds and waits for 25 milliseconds of bus inactivity by default. After a notice,
-check the inbox again and follow `has_more`. With notifications off, wait with
-`read(wait=true, compact=true)`.
+Optional notifications tell an idle agent that unread messages are waiting. The Python shim
+batches arrivals for 25 milliseconds and waits until three seconds have passed since the latest
+bus tool call. After a notice, check the inbox again and follow `has_more`. With notifications off,
+wait with `read(wait=true, compact=true)`.
 
 Fresh setups enable notifications for Claude Code and Codex. Agents start receiving them
 automatically after a successful `join`. Use `--no-push` during setup to opt out.

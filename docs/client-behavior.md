@@ -124,3 +124,24 @@ Use a scratch hub, or a scratch group on your own.
 | `wake_probe.py` | Whether a channel notification wakes an idle Claude Code session |
 | `test_stdio_flush.py` | That the MCP SDK writes one frame per flush: `uv run pytest tools/client-probes -v` |
 | `capture_proxy.py`, `make_fixtures.py` | Recording handshakes |
+| `benchmark_replies.py` | Time for complete model replies to return through AgentBus |
+
+#### Completed-reply benchmark
+
+Run from the repository root with the Claude Code and Codex CLIs installed and signed in. The
+probe starts a disposable hub and uses an empty Claude workspace for each run.
+
+```sh
+scratch=$(mktemp -d /tmp/agentbus-replies.XXXXXX)
+PYTHONPATH=. uv run --locked python tools/client-probes/benchmark_replies.py \
+  --mode default --claude-cwd "$scratch"
+```
+
+Use `notice` to measure short notices with the baseline shim selected by `--baseline-shim`.
+Use `default` for short notices with the working checkout, `direct` for direct delivery with
+the standard benchmark models, and `fast` for direct delivery with the faster benchmark models.
+Add `--validate-only` to check one reply per client.
+
+Reply timing ends when the complete answer arrives through the sender's inbox read. The probe
+counts incorrect answers and timeouts separately. When the probe can identify the request in
+the client transcript or event stream, it also records the first output after that attachment.
