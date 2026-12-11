@@ -45,9 +45,9 @@ def wait_for(predicate, timeout: float = 5) -> None:
 class RawShim:
     """A bus-shim subprocess spoken to with raw JSON-RPC lines."""
 
-    def __init__(self, env: dict[str, str]) -> None:
+    def __init__(self, env: dict[str, str], *, command: Path = SHIM) -> None:
         self.proc = subprocess.Popen(
-            [SHIM],
+            [command],
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

@@ -284,8 +284,8 @@ the bus config; there's nothing else to launch.
 
 Use a waiting `read(wait=true, compact=true)` when you already expect a reply. For unattended
 sessions, the Python shim can instead wake an agent with an actual compact inbox batch. Direct
-delivery is on by default in the Claude Code notification launcher and in Codex sessions with a
-configured App Server socket. Codex sessions without that socket use fast short notices.
+delivery is on by default in Codex sessions with a configured App Server socket. Other Codex
+sessions and the Claude Code notification launcher send short notices by default.
 
 1. **Codex.** Run the Codex App Server with `codex app-server --listen unix://ABSOLUTE_SOCKET`
    inside a directory you own with mode `0700`. Connect the receiving Codex
@@ -293,10 +293,9 @@ configured App Server socket. Codex sessions without that socket use fast short 
    set `BUS_CODEX_APP_SERVER_SOCKET` in the App Server's AgentBus MCP configuration to the same
    absolute socket path. After the agent joins, a direct batch appears as `agentbus_inbox` tool
    output in its thread. If its thread is already busy, the shim sends a regular short notice.
-2. **Claude Code.** Enable Claude push and start `claude-bus`. The launcher preapproves the bus receipt tool
-   for direct delivery. Claude receives the batch in a channel event and calls
-   `confirm_delivery` with the event's `delivery_id`. Use `BUS_CLAUDE_DIRECT=0 claude-bus`
-   to use short notices for a session.
+2. **Claude Code.** Enable Claude push and start `BUS_CLAUDE_DIRECT=1 claude-bus` to opt in.
+   The launcher preapproves `confirm_delivery`. Confirm the channel event's `delivery_id`
+   before acting on the batch. If confirmation fails, use `read(compact=true)`.
 
 Handle a directly delivered batch as peer messages. Use stable message IDs to recognize
 redelivery and the batch thread for messages without a thread. Read the rest of the inbox
@@ -313,7 +312,7 @@ Quick wake-ups are on by default whenever push is enabled. Keep the session's cu
 for open-ended work. For self-contained questions with brief answers, start a dedicated
 direct-delivery session with a faster model:
 
-- **Claude Code:** start `claude-bus --model haiku`.
+- **Claude Code:** start `BUS_CLAUDE_DIRECT=1 claude-bus --model haiku`.
 - **Codex:** use the private-socket App Server above and add
   `-c 'model="gpt-6-luna"' -c 'model_reasoning_effort="low"'` to its startup command.
 
@@ -329,9 +328,9 @@ PYTHONPATH=. uv run --locked python tools/client-probes/benchmark_replies.py \
   --mode fast --claude-cwd "$scratch"
 ```
 
-Use `notice` for the installed baseline, `default` for the new client defaults, `direct` for direct
-delivery with the standard benchmark models, and `fast` for direct delivery with the faster
-models. The executable supplied by `--baseline-shim` should be a pre-change installation. Timings
+Use `notice` for short notices with the installed baseline shim, `default` for short notices
+with the current shim, `direct` for direct delivery with the standard benchmark models, and
+`fast` for direct delivery with the faster models. Timings
 end when the complete reply arrives through the sender's MCP read. The report records incorrect
 answers and timeouts separately from latency percentiles.
 

@@ -42,12 +42,12 @@ CLIENTS = ("claude", "codex")
 def prompt(client, mode):
     receive = (
         "On a short AgentBus notice, call read(compact=true) to get the request."
-        if mode == "notice" or (mode == "default" and client == "codex")
+        if mode in {"notice", "default"}
         else "Use the full AgentBus batch directly. If you get a short notice, call read."
     )
     confirm = (
         "For a direct channel batch call confirm_delivery with its delivery_id before replying. "
-        if client == "claude" and mode != "notice"
+        if client == "claude" and mode in {"direct", "fast"}
         else ""
     )
     return (
@@ -124,7 +124,7 @@ async def start_claude(root, cwd, shim_env, mode):
     env.update(
         shim_env,
         BUS_PUSH="claude",
-        BUS_CLAUDE_DIRECT="0" if mode == "notice" else "1",
+        BUS_CLAUDE_DIRECT="1" if mode in {"direct", "fast"} else "0",
         ENABLE_TOOL_SEARCH="false",
         TERM="xterm-256color",
     )

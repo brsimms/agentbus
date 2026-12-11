@@ -367,7 +367,7 @@ def test_uninstall_leaves_foreign_launcher(home, claude):
     ("inherited", "expected"),
     [(None, "600000"), ("100", "600000"), ("900000", "900000"), ("abc", "600000")],
 )
-@pytest.mark.parametrize("direct", [None, "0"])
+@pytest.mark.parametrize("direct", [None, "0", "1"])
 def test_launcher_runs_claude_with_push_and_a_sufficient_timeout(
     tmp_path, inherited, expected, direct
 ):
@@ -387,10 +387,10 @@ def test_launcher_runs_claude_with_push_and_a_sufficient_timeout(
     if direct is not None:
         env["BUS_CLAUDE_DIRECT"] = direct
     out = subprocess.run([script, "--continue"], env=env, capture_output=True, text=True)
-    approval = " --allowedTools=mcp__bus__confirm_delivery" if direct is None else ""
+    approval = " --allowedTools=mcp__bus__confirm_delivery" if direct == "1" else ""
     # agent view off: moving the session to the background would drop the channels flag
     assert out.stdout.strip() == (
-        f"claude|{expected}|1|{direct or '1'}|--dangerously-load-development-channels server:bus"
+        f"claude|{expected}|1|{direct or '0'}|--dangerously-load-development-channels server:bus"
         f"{approval} --continue"
     )
 
