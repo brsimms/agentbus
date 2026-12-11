@@ -17,6 +17,17 @@ class OutsideRoots(Exception):
     """The path isn't (or is no longer) inside a file root."""
 
 
+def base_dir(roots: tuple[Path, ...]) -> Path:
+    """What a relative path is relative to: the working directory when it lies inside a root
+    (the usual case: the client started the shim in its session's directory), else the first
+    root. A client that starts the shim elsewhere (Antigravity: its plugin directory) must not
+    make relative paths mean that directory."""
+    cwd = Path.cwd().resolve()
+    if not roots or any(cwd == root or root in cwd.parents for root in roots):
+        return cwd
+    return roots[0]
+
+
 def locate(roots: tuple[Path, ...], path: Path, *, new_file: bool) -> tuple[Path, Path]:
     """`(root, real path)` for `path` if it lies inside one of `roots`, else OutsideRoots.
 
@@ -25,7 +36,7 @@ def locate(roots: tuple[Path, ...], path: Path, *, new_file: bool) -> tuple[Path
     symlink there rather than following it.
     """
     if not path.is_absolute():
-        path = Path.cwd() / path
+        path = base_dir(roots) / path
     real = path.parent.resolve() / path.name if new_file else path.resolve()
     for root in roots:
         if real == root or root in real.parents:

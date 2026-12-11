@@ -8,26 +8,28 @@ again. Some of it is undocumented by the clients and can change with any release
 (`VERIFIED_CLIENTS` in `src/agentbus/cli/main.py`).
 
 **Last verified:** Claude Code 2.1.285 and Codex 0.160.0. Some observations are from Codex 0.159.3.
-Claude Desktop hasn't been verified.
+Antigravity CLI 1.5.27 (`agy`). Claude Desktop hasn't been verified.
 
 ## Process lifetime and timeouts
 
-| Question | Claude Code | Codex |
-|---|---|---|
-| Shim started when? | At session start, before any prompt | Same |
-| Working directory of the shim | The session's directory | Same |
-| One shim for the whole session? | Yes | Yes |
-| Handshake | `server/discover` (protocol 2026-07-28); no `initialize` | `initialize` (protocol 2025-06-18) |
-| On a tool timeout | Sends `notifications/cancelled` at the timeout | **Sends nothing**; a late response is still flushed to it |
-| Calls longer than 120 s | Moved to the background; the result arrives later | Stays in the foreground |
-| On exit | `SIGINT`, then `SIGTERM` about 1 ms later | `SIGTERM` |
-| Terminal closed abruptly | `SIGHUP`, `SIGINT`, `SIGTERM` | Not tested |
-| Closes stdin before signalling? | No | No |
-| Resume | Starts a new shim | Same |
+| Question | Claude Code | Codex | Antigravity CLI |
+|---|---|---|---|
+| Shim started when? | At session start, before any prompt | Same | Same |
+| Working directory of the shim | The session's directory | Same | **Its plugin's directory**; `PWD` is the session's |
+| One shim for the whole session? | Yes | Yes | One per `agy` process, kept across `/clear` and used by subagents |
+| Handshake | `server/discover` (protocol 2026-07-28); no `initialize` | `initialize` (protocol 2025-06-18) | Same as Claude Code |
+| On a tool timeout | Sends `notifications/cancelled` at the timeout | **Sends nothing**; a late response is still flushed to it | Sends `notifications/cancelled` at `timeoutSeconds` (default 180 s; 600 works; 0 keeps the default, negative turns it off) |
+| Calls longer than 120 s | Moved to the background; the result arrives later | Stays in the foreground | Stays in the foreground |
+| On exit | `SIGINT`, then `SIGTERM` about 1 ms later | `SIGTERM` | **Closes stdin; no signal** |
+| Terminal closed abruptly | `SIGHUP`, `SIGINT`, `SIGTERM` | Not tested | Closes stdin; no signal |
+| Closes stdin before signalling? | No | No | Closes stdin instead |
+| Resume | Starts a new shim | Same | Not tested |
 
 What follows from it:
 
-- The shim cleans up on signals, quickly.
+- The shim cleans up on signals and on stdin EOF, quickly.
+- A client may start the shim outside the session's directory, so file roots can't always come
+  from the working directory.
 - Waits must end before the client's timeout.
 - One session can have several reads running.
 - A resumed session must be able to reclaim its name.
@@ -50,12 +52,27 @@ interactive session. A busy session gets the message when its turn ends, and a q
 be retracted. The id isn't in the environment or the handshake; it's in `_meta.threadId` of every
 tool call.
 
+**Antigravity CLI: none.** Its MCP client handles only the standard notifications, and agentbus
+doesn't use `agentapi send-message` (see [architecture](architecture.md#client-setup)). What it
+tells the shim:
+
+- MCP servers get no `ANTIGRAVITY_*` variables. Hooks get `ANTIGRAVITY_CONVERSATION_ID`.
+- Every `tools/call` carries `_meta["antigravity.google/conversation_id"]` and
+  `root_conversation_id`. A subagent has its own conversation id and its parent's root; `/clear`
+  starts a new root on the same shim.
+- It advertises the `roots` capability, but on protocol 2026-07-28 the SDK can't send
+  `roots/list` (no back-channel).
+- A plugin's server is named `<plugin>_<server>`; each call needs an `mcp(<server>/<tool>)`
+  permission, and headless mode (`agy -p`) denies calls it would have asked about.
+
 ## Not established
 
 - What a subagent that shares its parent's connection sees, and whether a Codex sub-task has its own
   `threadId`.
 - Claude Desktop: its tool timeout, whether it cancels, and how it stops the shim.
 - Codex: an abruptly closed terminal.
+- Antigravity CLI: what resuming (`agy -c`, `agy -r`) does to the shim, and whether `/swarm`
+  workers in the same process use the session's shim.
 
 ## Re-verifying after a client update
 
@@ -66,11 +83,14 @@ Use a scratch hub, or a scratch group on your own.
    `agentbus post`. It should wake, read and react. Post again while it runs a foreground
    `sleep 90`: nothing is lost, and it reacts afterwards.
 3. **Codex:** the same two steps.
-4. In each client, call `read(wait=true, timeout_s=600)` with nothing waiting. The result should say
+4. **Antigravity CLI**, after `agentbus setup antigravity`: `join`, start `read(wait=true)`, then
+   post to it: the read returns the message. Upload a file by a relative path with `put_blob`: it
+   comes from the directory `agy` was started in.
+5. In each client, call `read(wait=true, timeout_s=600)` with nothing waiting. The result should say
    `wait_s` is 540 (the hub's cap). If it's about 45, the client timeout isn't configured.
-5. Exit each client. `agentbus agents list` shows it inactive within seconds, and no `bus-shim`
+6. Exit each client. `agentbus agents list` shows it inactive within seconds, and no `bus-shim`
    process is left behind.
-6. Re-record the handshakes (below), run `tests/shim/test_fixtures_replay.py`, and update
+7. Re-record the handshakes (below), run `tests/shim/test_fixtures_replay.py`, and update
    `VERIFIED_CLIENTS` and this page.
 
 ### Re-recording handshakes
@@ -79,14 +99,20 @@ Use a scratch hub, or a scratch group on your own.
 
 1. Point each client's `bus` server at `tools/client-probes/capture_proxy.py`, with
    `CAPTURE_LOG=<dir>/<name>.jsonl` and the usual `BUS_*` variables for a throwaway hub. Names:
-   `claude-plain`, `claude-push`, `codex`.
+   `claude-plain`, `claude-push`, `codex`, `antigravity`.
 2. Have the client call `join`.
    - Claude Code: `claude -p … --mcp-config <file> --strict-mcp-config --allowedTools mcp__bus__join`
    - Codex: `codex exec` with stdin closed, `-c mcp_servers.bus…` overrides, and
      `-c 'mcp_servers.bus.tools.join.approval_mode="approve"'`
+   - Antigravity CLI: install a copy of setup's plugin (`~/.agentbus/clients/antigravity/agentbus`)
+     whose server runs the proxy, with `CAPTURE_SHIM` set to the real `bus-shim`. Then run
+     `agy -p … --settings '{"permissions":{"allow":["mcp(agentbus_bus/*)"]}}'`. Afterwards,
+     delete `CAPTURE_LOG` and `CAPTURE_SHIM` from the installed
+     `~/.gemini/config/plugins/agentbus/mcp_config.json` (setup keeps variables it doesn't own),
+     then re-run `agentbus setup antigravity` to reinstall the real plugin.
 3. Run
-   `uv run python tools/client-probes/make_fixtures.py <dir> <claude version> <codex version>`.
-   It redacts ids and paths. **Read the result before committing it.**
+   `uv run python tools/client-probes/make_fixtures.py <dir> <claude version> <codex version>
+   [<agy version>]`. An empty version skips that client. It redacts ids and paths. **Read the result before committing it.**
 
 ### Probes
 

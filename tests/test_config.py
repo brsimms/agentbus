@@ -128,6 +128,64 @@ def test_shim_file_roots(tmp_path, monkeypatch):
             ShimConfig.from_env(base | {"BUS_FILE_ROOTS": empty})
 
 
+def test_shim_file_roots_from_pwd(tmp_path, monkeypatch):
+    """Antigravity starts the shim in its plugin directory, so the session's directory comes
+    from the PWD it inherits; without a usable one the file tools get no roots at all."""
+    from agentbus.shim.config import ConfigError as ShimConfigError
+    from agentbus.shim.config import ShimConfig
+
+    plugin_dir, workspace = tmp_path / "plugin", tmp_path / "work"
+    plugin_dir.mkdir()
+    workspace.mkdir()
+    monkeypatch.chdir(plugin_dir)
+    base = {"BUS_SECRET": "s" * 40, "BUS_FILE_ROOTS_FROM": "pwd"}
+    c = ShimConfig.from_env(base | {"PWD": str(workspace)})
+    assert c.file_roots == (workspace.resolve(),) and c.file_roots_problem is None
+    for bad in ({}, {"PWD": ""}, {"PWD": "work"}, {"PWD": str(tmp_path / "missing")}):
+        c = ShimConfig.from_env(base | bad)
+        assert c.file_roots == () and "PWD" in c.file_roots_problem
+    # an explicit BUS_FILE_ROOTS wins
+    c = ShimConfig.from_env(base | {"PWD": str(workspace), "BUS_FILE_ROOTS": str(plugin_dir)})
+    assert c.file_roots == (plugin_dir.resolve(),)
+    assert ShimConfig.from_env(base | {"BUS_FILE_ROOTS_FROM": "CWD"}).file_roots == (
+        plugin_dir.resolve(),
+    )
+    with pytest.raises(ShimConfigError, match="BUS_FILE_ROOTS_FROM"):
+        ShimConfig.from_env(base | {"BUS_FILE_ROOTS_FROM": "roots"})
+
+
+def test_shim_secret_file(tmp_path):
+    from agentbus.shim.config import ConfigError as ShimConfigError
+    from agentbus.shim.config import ShimConfig
+
+    f = tmp_path / "bus.secret"
+    f.write_text("f" * 40 + "\n")
+    f.chmod(0o600)
+    assert ShimConfig.from_env({"BUS_SECRET_FILE": str(f)}).secret == "f" * 40
+    # the variable wins over the file, as for the hub's ADMIN_TOKEN_FILE
+    env = {"BUS_SECRET": "v" * 40, "BUS_SECRET_FILE": str(f)}
+    assert ShimConfig.from_env(env).secret == "v" * 40
+    for mode in (0o640, 0o604):
+        f.chmod(mode)
+        with pytest.raises(ShimConfigError, match="chmod 600"):
+            ShimConfig.from_env({"BUS_SECRET_FILE": str(f)})
+    f.chmod(0o600)
+    with pytest.raises(ShimConfigError, match="absolute"):
+        ShimConfig.from_env({"BUS_SECRET_FILE": "bus.secret"})
+    with pytest.raises(ShimConfigError, match="cannot read"):
+        ShimConfig.from_env({"BUS_SECRET_FILE": str(tmp_path / "missing")})
+    short = tmp_path / "short"
+    short.write_text("abc\n")
+    short.chmod(0o600)
+    with pytest.raises(ShimConfigError, match="at least"):
+        ShimConfig.from_env({"BUS_SECRET_FILE": str(short)})
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"\xff" * 40)
+    binary.chmod(0o600)
+    with pytest.raises(ShimConfigError, match="not UTF-8 text"):
+        ShimConfig.from_env({"BUS_SECRET_FILE": str(binary)})
+
+
 def test_archive_dir_setting(tmp_path):
     assert HubConfig.from_env({"ADMIN_TOKEN": "x"}).archive_dir.name == "archive"
     c = HubConfig.from_env({"ADMIN_TOKEN": "x", "BUS_ARCHIVE_DIR": str(tmp_path / "arch")})
