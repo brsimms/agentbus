@@ -31,7 +31,7 @@ from agentbus.shim.config import DEFAULT_PUSH_QUIET_S
 log = logging.getLogger("agentbus.shim")
 
 PUSH_MODES = ("off", "claude", "codex")
-DEBOUNCE_S = 3.0  # let a burst of messages land before the first notice
+DEBOUNCE_S = 0.025  # let a burst of messages land before the first notice
 BUSY_RETRY_S = 1.0  # a read is in progress: look again shortly
 CODEX_QUEUE_TIMEOUT_S = 30.0
 RECONNECT_DELAYS_S = (1, 2, 5, 10, 30)

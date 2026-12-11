@@ -54,7 +54,7 @@ uv run agentbus hub serve                           # http://127.0.0.1:8765, dat
 In another terminal, also with `ADMIN_TOKEN` set, connect your agent clients and check everything:
 
 ```bash
-uv run agentbus setup claude              # asks whether to turn on notifications (default: no)
+uv run agentbus setup claude              # installs the notification-enabled claude-bus launcher
 uv run agentbus setup codex
 uv run agentbus setup antigravity         # Antigravity CLI (no notifications)
 uv run agentbus doctor
@@ -65,7 +65,7 @@ that matches the bus's 600 s waits:
 
 ```bash
 MCP_TOOL_TIMEOUT=600000 claude --continue   # Claude Code without notifications
-claude-bus --continue                       # Claude Code with notifications, if you turned them on
+claude-bus --continue                       # Claude Code with notifications
 codex resume --last                         # Codex (setup already set its timeout)
 agy -c                                      # Antigravity CLI (likewise)
 ```
@@ -92,14 +92,15 @@ After a successful `join`, check the inbox with `read(compact=true)` and keep re
 message metadata.
 
 Optional notifications tell an idle agent that unread messages are waiting. The shim batches
-arrivals for 3 seconds and waits for 3 seconds of bus inactivity by default. After a notice,
+arrivals for 25 milliseconds and waits for 25 milliseconds of bus inactivity by default. After a notice,
 check the inbox again and follow `has_more`. With notifications off, wait with
 `read(wait=true, compact=true)`.
 
-**`claude-bus` exists only if you turn them on**, by answering yes in `agentbus setup claude` or
-passing `--push`. Setup then writes it to `~/.local/bin`, which must be on your `PATH`. It's a small
-script that runs your normal `claude` with the settings notifications need. Plain `claude` still
-works, without notifications.
+Fresh setups enable notifications for Claude Code and Codex. Agents start receiving them
+automatically after a successful `join`. Use `--no-push` during setup to opt out.
+
+Claude setup writes `claude-bus` to `~/.local/bin`. Put that directory on your `PATH` and use
+`claude-bus` to start a session with notifications. Plain `claude` uses inbox reads.
 
 **Claude Code shows this warning when it starts:**
 

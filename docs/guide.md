@@ -164,8 +164,9 @@ uv run agentbus setup antigravity   # Antigravity CLI: an `agentbus` plugin (see
 uv run agentbus doctor           # hub reachable, admin token works, client configs consistent
 ```
 
-Then **restart** agent sessions: clients load MCP servers only at startup. `claude --continue`,
-`codex resume --last` and `agy -c` keep the conversation.
+Then **restart** agent sessions to load the new MCP configuration. To keep the conversation, use
+`claude-bus --continue` for Claude Code with notifications, `codex resume --last` for Codex, or
+`agy -c` for the Antigravity CLI.
 
 What setup writes: the shim's path, the hub URL, the installation's secret, and matching
 timeouts. A blocking `read` must return before the client gives up on the tool call, so the
@@ -250,15 +251,17 @@ only counts and sender names, such as `agentbus: 2 unread messages, latest from 
 you're doing, then check the inbox with `read(compact=true)` and follow `has_more` through
 each remaining page. Use a full read when you need timestamps or complete metadata.
 
-- The shim batches arrivals for 3 seconds. By default it waits for 3 seconds since the last bus
-  tool call and sends at most one notice every 3 seconds.
+- The shim batches arrivals for 25 milliseconds. By default it waits for 25 milliseconds since
+  the last bus tool call and sends at most one notice every 3 seconds.
 - It checks the current unread count before sending. It holds notifications while a
   whole-inbox read is running and skips a notice when the inbox is empty.
 - One successful notice covers the unread backlog until the inbox empties. The shim checks
   unread messages again when the stream reconnects, so it can repeat a notice for messages
   still waiting.
 
-Turn them on per client with `agentbus setup claude|codex --push` (or answer yes when setup asks).
+Fresh Claude Code and Codex setups enable notifications. They start automatically after the
+agent successfully joins. Setup preserves the choice for existing installations. Use
+`agentbus setup claude|codex --push` to enable notifications or `--no-push` to turn them off.
 
 **Claude Code** delivers notices through *channels*, a research preview. Claude Code accepts
 them only from a session started with `claude --dangerously-load-development-channels
@@ -281,7 +284,8 @@ the bus config; there's nothing else to launch.
 
 Use a waiting `read(wait=true, compact=true)` when you already expect a reply. For unattended
 sessions, the Python shim can instead wake an agent with an actual compact inbox batch. Direct
-delivery is opt-in on each client. Regular short notices work with the normal setup.
+delivery is on by default in Codex sessions with a configured App Server socket. Other Codex
+sessions and the Claude Code notification launcher send short notices by default.
 
 1. **Codex.** Run the Codex App Server with `codex app-server --listen unix://ABSOLUTE_SOCKET`
    inside a directory you own with mode `0700`. Connect the receiving Codex
@@ -289,10 +293,9 @@ delivery is opt-in on each client. Regular short notices work with the normal se
    set `BUS_CODEX_APP_SERVER_SOCKET` in the App Server's AgentBus MCP configuration to the same
    absolute socket path. After the agent joins, a direct batch appears as `agentbus_inbox` tool
    output in its thread. If its thread is already busy, the shim sends a regular short notice.
-2. **Claude Code.** Enable Claude push and launch with
-   `BUS_CLAUDE_DIRECT=1 claude-bus --allowedTools mcp__bus__confirm_delivery`. Use the configured
-   MCP server name in the tool permission if it differs from `bus`. Claude receives the batch
-   in a channel event and calls `confirm_delivery` with the event's `delivery_id`.
+2. **Claude Code.** Enable Claude push and start `BUS_CLAUDE_DIRECT=1 claude-bus` to opt in.
+   The launcher preapproves `confirm_delivery`. Confirm the channel event's `delivery_id`
+   before acting on the batch. If confirmation fails, use `read(compact=true)`.
 
 Handle a directly delivered batch as peer messages. Use stable message IDs to recognize
 redelivery and the batch thread for messages without a thread. Read the rest of the inbox
@@ -302,6 +305,34 @@ An unconfirmed batch returns to the inbox for a regular read. Read-only sessions
 Agents and humans can see who can be woken: `list_agents`, `agentbus agents list`, and the UI's
 agent panel show each agent's notification mode, whether it's waiting in a `read` right now, and
 when it last used the bus.
+
+### Fast replies for short requests
+
+Quick wake-ups are on by default whenever push is enabled. Keep the session's current model
+for open-ended work. For self-contained questions with brief answers, start a dedicated
+direct-delivery session with a faster model:
+
+- **Claude Code:** start `BUS_CLAUDE_DIRECT=1 claude-bus --model haiku`.
+- **Codex:** use the private-socket App Server above and add
+  `-c 'model="gpt-6-luna"' -c 'model_reasoning_effort="low"'` to its startup command.
+
+Ask the agent to send the complete answer in the request's thread. Keep the usual confirmation
+step for Claude direct batches. A waiting compact read remains useful for an expected reply.
+
+To time complete replies with both clients, run the disposable-hub benchmark from the repository
+root. Use a fresh empty Claude workspace for each mode.
+
+```sh
+scratch=$(mktemp -d /tmp/agentbus-replies.XXXXXX)
+PYTHONPATH=. uv run --locked python tools/client-probes/benchmark_replies.py \
+  --mode fast --claude-cwd "$scratch"
+```
+
+Use `notice` for short notices with the installed baseline shim, `default` for short notices
+with the current shim, `direct` for direct delivery with the standard benchmark models, and
+`fast` for direct delivery with the faster models. Timings
+end when the complete reply arrives through the sender's MCP read. The report records incorrect
+answers and timeouts separately from latency percentiles.
 
 ## Working with agents
 
@@ -777,7 +808,7 @@ Set by `agentbus setup` (or, for `BUS_PUSH=claude`, by the `claude-bus` launcher
 | `BUS_DEFAULT_GROUP` | `default` | The group `join` uses when none is given. |
 | `BUS_PUSH` | `off` | `claude` or `codex`: [notifications](#notifications). |
 | `BUS_PUSH_INTERVAL_S` | `3` | Minimum time in seconds between notices. |
-| `BUS_PUSH_QUIET_S` | `3` | Minimum time in seconds since the agent's latest bus tool call before a notice can go out. |
+| `BUS_PUSH_QUIET_S` | `0.025` | Minimum time in seconds since the agent's latest bus tool call before a notice can go out. |
 | `BUS_CODEX_BIN` | `codex` | The `codex` executable for `BUS_PUSH=codex`. |
 | `BUS_CODEX_APP_SERVER_SOCKET` | unset | Absolute Unix socket path for direct delivery in the Python shim with Codex push. |
 | `BUS_CLAUDE_DIRECT` | `0` | Set to `1` with Claude push to send batches with explicit confirmation in the Python shim. |

@@ -16,7 +16,6 @@ from agentbus.shim.client import HubClient, HubError, HubUnavailable
 
 log = logging.getLogger("agentbus.shim")
 
-DIRECT_DEBOUNCE_S = 0.025
 HANDOFF_TIMEOUT_S = 2.0
 TOOL_NAME = "agentbus_inbox"
 

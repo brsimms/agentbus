@@ -396,9 +396,9 @@ successful `join` and drain `has_more` after a notice. Read-only sessions use `h
 
 - **InboxListener** follows the session's stream and passes hints to a per-session **Notifier**. It
   checks unread messages on each `hello`, including the first connection and reconnects.
-- **Pacing** starts with a 3-second batch window. The notifier also waits for
+- **Pacing** starts with a 25-millisecond batch window. The notifier also waits for
   `BUS_PUSH_QUIET_S` since the latest bus tool call and at least `BUS_PUSH_INTERVAL_S` since the
-  last notice. Both settings default to 3 seconds. A whole-inbox read defers notification
+  last notice. These default to 25 milliseconds and 3 seconds respectively. A whole-inbox read defers notification
   because the read can deliver the messages itself.
 - Before sending, the notifier checks the unread count. A successful send suppresses further
   notices for the backlog until the inbox is empty. Reconnecting rechecks unread messages and
@@ -419,12 +419,14 @@ matches the completed tool output by thread, turn, and exact batch before acknow
 active turn found during preflight gets the regular notice on the configured server. If a turn starts just after
 preflight, Codex can attach the batch to that same thread's active turn.
 
-Claude Code channels carry the batch with its delivery ID. The notification has no transport
-receipt. The session must call `confirm_delivery` with the outstanding ID within eight seconds.
-That call succeeds after the hub commits the receipt. Both paths release an unconfirmed lease
-and use the normal notification path when possible. An ambiguous disconnect can redeliver a
-message, so IDs stay stable. Read-only joins and sessions without direct delivery configured use
-the existing paths.
+Claude Code's launcher sends short notices by default. The messages stay available for an inbox
+read while Claude finishes its turn. With direct delivery enabled, the channel event carries the
+batch and its delivery ID. Claude Code can queue the event until its current turn ends, and the
+shim has no transport receipt. The session must call `confirm_delivery` within eight seconds.
+That call succeeds after the hub commits the receipt. Claude and Codex release an unconfirmed
+lease and use the normal notification path when possible. A late event or ambiguous disconnect
+can redeliver the same message IDs. After a failed confirmation, read the inbox for the current
+batch.
 
 What clients actually do, and how to check it again, is in [client behavior](client-behavior.md).
 
@@ -495,7 +497,8 @@ Keep these when you change things; most have regression tests.
 6. **A wait always ends before the client's tool timeout.**
 7. **Agents never see `seq`**: the shim strips it, and cursors in tools are message ids. (The raw
    HTTP API does use `seq`.) Message ids are stable across redelivery.
-8. **Notices carry no message content** and never ack or lease anything.
+8. **Notices carry no message content** and never ack or lease anything. Direct batches use an
+   inbox lease and require confirmation.
 9. **Push is optional**: with `BUS_PUSH` off, the shim's behavior and protocol are unchanged.
 10. **Nothing writes to the shim's real stdout except the MCP transport**, and its file tools never
     reach outside `BUS_FILE_ROOTS`.
