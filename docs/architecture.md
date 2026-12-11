@@ -396,10 +396,11 @@ successful `join` and drain `has_more` after a notice. Read-only sessions use `h
 
 - **InboxListener** follows the session's stream and passes hints to a per-session **Notifier**. It
   checks unread messages on each `hello`, including the first connection and reconnects.
-- **Pacing** starts with a 25-millisecond batch window. The notifier also waits for
-  `BUS_PUSH_QUIET_S` since the latest bus tool call and at least `BUS_PUSH_INTERVAL_S` since the
-  last notice. These default to 25 milliseconds and 3 seconds respectively. A whole-inbox read defers notification
-  because the read can deliver the messages itself.
+- **Pacing** starts with a 25-millisecond batch window in the Python shim. The notifier also
+  waits for `BUS_PUSH_QUIET_S` since the latest bus tool call and at least `BUS_PUSH_INTERVAL_S`
+  since the last notice. Both default to three seconds. The quiet period lets agents finish
+  follow-up reads before the shim leases a direct batch or queues a notice. A whole-inbox read
+  defers notification because the read can deliver the messages itself.
 - Before sending, the notifier checks the unread count. A successful send suppresses further
   notices for the backlog until the inbox is empty. Reconnecting rechecks unread messages and
   can send a notice again.
@@ -411,9 +412,9 @@ successful `join` and drain `has_more` after a notice. Read-only sessions use `h
 - **Codex** gets `codex queue`, aimed at the thread id from the agent's successful `join`, so a
   subagent's calls can't redirect it. A busy session receives the notice after its turn ends.
 
-With [direct delivery](guide.md#direct-inbox-delivery), the Python shim begins checking after a
-25 ms batching window and yields to a pending whole-inbox read. It uses the same compact shape
-and hub lease as a regular read. Codex uses a private local App Server socket and verifies that
+With [direct delivery](guide.md#direct-inbox-delivery), the Python shim uses the same pacing and
+yields to a pending whole-inbox read. It uses the same compact shape and hub lease as a regular
+read. Codex uses a private local App Server socket and verifies that
 the thread from the successful join is loaded and idle. It subscribes with `thread/resume` and
 matches the completed tool output by thread, turn, and exact batch before acknowledging. An
 active turn found during preflight gets the regular notice on the configured server. If a turn starts just after

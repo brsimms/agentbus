@@ -19,11 +19,12 @@ import tempfile
 import termios
 import time
 import uuid
-from contextlib import closing, suppress
+from contextlib import AsyncExitStack, closing, suppress
 from datetime import datetime
 from math import ceil
 from pathlib import Path
 from statistics import median
+from subprocess import TimeoutExpired
 
 from websockets.asyncio.client import unix_connect
 
@@ -37,6 +38,7 @@ CLAUDE = shutil.which("claude") or "claude"
 CODEX = shutil.which("codex") or "codex"
 SHIM = Path(sys.executable).parent / "bus-shim"
 CLIENTS = ("claude", "codex")
+PROCESS_EXIT_S = 5
 
 
 def prompt(client, mode):
@@ -128,41 +130,40 @@ async def start_claude(root, cwd, shim_env, mode):
         ENABLE_TOOL_SEARCH="false",
         TERM="xterm-256color",
     )
+    command = [
+        CLAUDE,
+        "--restricted",
+        "--no-chrome",
+        "--setting-sources",
+        "",
+        "--permission-mode",
+        "manual",
+        "--strict-mcp-config",
+        "--mcp-config",
+        str(config),
+        "--debug-file",
+        str(debug),
+        "--dangerously-load-development-channels",
+        f"server:{SERVER}",
+        "--allowedTools",
+        ",".join(f"mcp__{SERVER}__{tool}" for tool in ("join", "confirm_delivery", "read", "send")),
+        "--model",
+        "haiku" if mode == "fast" else "opus",
+        "--session-id",
+        sid,
+        "--name",
+        "AgentBus matched direct benchmark",
+    ]
     pid, fd = pty.fork()
     if pid == 0:
-        os.chdir(cwd)
-        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 118, 0, 0))
-        os.execve(
-            CLAUDE,
-            [
-                str(CLAUDE),
-                "--restricted",
-                "--no-chrome",
-                "--setting-sources",
-                "",
-                "--permission-mode",
-                "manual",
-                "--strict-mcp-config",
-                "--mcp-config",
-                str(config),
-                "--debug-file",
-                str(debug),
-                "--dangerously-load-development-channels",
-                f"server:{SERVER}",
-                "--allowedTools",
-                ",".join(
-                    f"mcp__{SERVER}__{tool}"
-                    for tool in ("join", "confirm_delivery", "read", "send")
-                ),
-                "--model",
-                "haiku" if mode == "fast" else "opus",
-                "--session-id",
-                sid,
-                "--name",
-                "AgentBus matched direct benchmark",
-            ],
-            env,
-        )
+        try:
+            os.chdir(cwd)
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 118, 0, 0))
+            os.execve(CLAUDE, command, env)
+        except OSError as exc:
+            os.write(2, f"Could not start Claude Code: {exc}\n".encode())
+        finally:
+            os._exit(127)
     os.set_blocking(fd, False)
 
     async def drive_terminal():
@@ -212,7 +213,7 @@ async def start_claude(root, cwd, shim_env, mode):
             while not any(
                 item.get("text", "").strip() == "READY"
                 for row in claude_records(transcript)
-                if row["type"] == "assistant"
+                if row.get("type") == "assistant"
                 for item in row["message"]["content"]
             ):
                 if driver.done():
@@ -224,13 +225,47 @@ async def start_claude(root, cwd, shim_env, mode):
     return transcript, pid, fd, driver
 
 
+async def cancel_task(task):
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
 async def stop_claude(pid, fd, driver):
-    driver.cancel()
-    await asyncio.gather(driver, return_exceptions=True)
+    await cancel_task(driver)
     os.close(fd)
     with suppress(ProcessLookupError):
         os.killpg(pid, signal.SIGTERM)
-    await asyncio.to_thread(os.waitpid, pid, 0)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + PROCESS_EXIT_S
+    while not os.waitpid(pid, os.WNOHANG)[0]:
+        if loop.time() >= deadline:
+            with suppress(ProcessLookupError):
+                os.killpg(pid, signal.SIGKILL)
+            await asyncio.to_thread(os.waitpid, pid, 0)
+            return
+        await asyncio.sleep(0.05)
+
+
+async def stop_sender(process):
+    process.terminate()
+    try:
+        await asyncio.to_thread(process.wait, PROCESS_EXIT_S)
+    except TimeoutExpired:
+        process.kill()
+        await asyncio.to_thread(process.wait, PROCESS_EXIT_S)
+
+
+async def stop_codex(process):
+    if process.returncode is not None:
+        return
+    with suppress(ProcessLookupError):
+        process.terminate()
+    try:
+        await asyncio.wait_for(process.wait(), PROCESS_EXIT_S)
+    except TimeoutError:
+        with suppress(ProcessLookupError):
+            process.kill()
+        await asyncio.wait_for(process.wait(), PROCESS_EXIT_S)
 
 
 def call(shim, tool, timeout=15, **args):
@@ -287,19 +322,20 @@ def add_milestones(row, root, transcript, events):
     row["attach_ms"] = row["first_output_ms"] = None
     if row["client"] == "claude":
         for entry in claude_records(transcript):
-            content = entry.get("message", {}).get("content", "")
-            if entry.get("type") == "user" and request in str(content):
-                row["attach_ms"] = epoch_ms(entry["timestamp"]) - start
-                break
-        for entry in claude_records(transcript):
+            message = entry.get("message", {})
+            kind = entry.get("type")
             if (
-                entry.get("type") == "assistant"
-                and (stamp := epoch_ms(entry["timestamp"])) >= start
+                row["attach_ms"] is None
+                and kind == "user"
+                and request in str(message.get("content", ""))
             ):
-                row["first_output_ms"] = stamp - start
-                row["model"] = entry["message"].get("model")
+                row["attach_ms"] = epoch_ms(entry["timestamp"]) - start
+            elif kind == "assistant" and row["attach_ms"] is not None:
+                row["first_output_ms"] = epoch_ms(entry["timestamp"]) - start
+                row["model"] = message.get("model")
                 break
     else:
+        attached_turn = None
         for seen, frame in events:
             if seen < start:
                 continue
@@ -308,11 +344,14 @@ def add_milestones(row, root, transcript, events):
             stamp = params.get("completedAtMs") or seen
             if row["attach_ms"] is None and request in str(item.get("output", item.get("result"))):
                 row["attach_ms"] = stamp - start
-            if row["first_output_ms"] is None and item.get("type") in {
-                "mcpToolCall",
-                "agentMessage",
-            }:
+                attached_turn = params.get("turnId")
+            elif (
+                attached_turn is not None
+                and params.get("turnId") == attached_turn
+                and item.get("type") in {"mcpToolCall", "agentMessage"}
+            ):
                 row["first_output_ms"] = stamp - start
+                break
 
 
 async def execute(root, cwd, hub, rounds, offset, mode, validate_only):
@@ -359,8 +398,8 @@ async def execute(root, cwd, hub, rounds, offset, mode, validate_only):
             stdout=logs,
             stderr=logs,
         )
-        claude = sender = drain = None
-        try:
+        async with AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(stop_codex, process)
             async with asyncio.timeout(10):
                 while not socket.is_socket():
                     if process.returncode is not None:
@@ -407,7 +446,9 @@ async def execute(root, cwd, hub, rounds, offset, mode, validate_only):
                             assert frame["params"]["turn"]["status"] == "completed"
                             break
                 claude = await start_claude(root, cwd, common, mode)
+                cleanup.push_async_callback(stop_claude, *claude[1:])
                 sender = _Shim([str(SHIM)], os.environ | common | {"BUS_CLIENT_TIMEOUT_S": "60"})
+                cleanup.push_async_callback(stop_sender, sender.proc)
                 sender.request(
                     "initialize",
                     {
@@ -431,6 +472,7 @@ async def execute(root, cwd, hub, rounds, offset, mode, validate_only):
                             events.append((time.time_ns() / 1_000_000, frame))
 
                 drain = asyncio.create_task(consume())
+                cleanup.push_async_callback(cancel_task, drain)
                 results = []
                 if validate_only:
                     for client in CLIENTS:
@@ -450,22 +492,6 @@ async def execute(root, cwd, hub, rounds, offset, mode, validate_only):
                             (root / "results.json").write_text(json.dumps(results, indent=2) + "\n")
                 for client in CLIENTS:
                     print(json.dumps(summarize(client, results)), flush=True)
-        finally:
-            if drain:
-                drain.cancel()
-                await asyncio.gather(drain, return_exceptions=True)
-            if sender:
-                sender.proc.terminate()
-                await asyncio.to_thread(sender.proc.wait, 5)
-            if claude:
-                await stop_claude(*claude[1:])
-            if process.returncode is None:
-                process.terminate()
-                try:
-                    await asyncio.wait_for(process.wait(), 5)
-                except TimeoutError:
-                    process.kill()
-                    await process.wait()
 
 
 if __name__ == "__main__":

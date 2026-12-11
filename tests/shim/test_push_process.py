@@ -2,8 +2,10 @@
 and a peer sending messages over HTTP. Codex is replaced by a script that records its args."""
 
 import json
+import shlex
 import stat
 import time
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -116,6 +118,32 @@ def test_codex_push(tmp_path: Path):
         ]
         shim.proc.stdin.close()  # type: ignore[union-attr]
         assert shim.finish()[0] == 0
+
+
+def test_codex_does_not_queue_notice_for_reply_read_in_the_active_turn(tmp_path: Path):
+    log = tmp_path / "queued"
+    fake = tmp_path / "codex"
+    fake.write_text(f"#!/bin/sh\n: > {shlex.quote(str(log))}\n")
+    fake.chmod(0o700)
+    with running_hub(tmp_path) as hub, closing(peer(hub.url)) as lead:
+        shim = RawShim(shim_env(hub.url, BUS_PUSH="codex", BUS_CODEX_BIN=str(fake)))
+        try:
+            shim.initialize()
+            joined = shim.request(
+                "tools/call",
+                {"name": "join", "arguments": {"name": "w1"}, "_meta": {"threadId": "active"}},
+            )
+            assert not joined["result"].get("isError")
+            question = shim.call("send", to="lead", body="question")
+            reply = lead.post("/v1/messages", json={"thread": question["thread"], "body": "reply"})
+            reply.raise_for_status()
+            time.sleep(0.6)
+            messages = shim.call("read", compact=True)["messages"]
+            assert [message["id"] for message in messages] == [reply.json()["message_id"]]
+            assert not log.exists()
+        finally:
+            shim.proc.stdin.close()
+            assert shim.finish()[0] == 0
 
 
 def test_push_off_changes_nothing(tmp_path: Path):

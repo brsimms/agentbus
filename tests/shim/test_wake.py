@@ -42,7 +42,7 @@ def test_notice_text():
     assert notice_text(2, 1, []) == "agentbus: 2 unread messages"
 
 
-async def test_idle_notice_wakes_promptly_after_a_recent_bus_call():
+async def test_idle_notice_wakes_promptly():
     hub = FakeHub()
     hub.unread = {"t1": 1}
     delivered = asyncio.Event()
@@ -50,7 +50,7 @@ async def test_idle_notice_wakes_promptly_after_a_recent_bus_call():
     async def deliver(text: str, meta: dict) -> None:
         delivered.set()
 
-    last_activity = asyncio.get_running_loop().time()
+    last_activity = asyncio.get_running_loop().time() - 5
     notifier = Notifier(
         hub, deliver, interval_s=3, reads_in_progress=lambda: 0,
         last_activity=lambda: last_activity,

@@ -382,7 +382,7 @@ class Shim:
             reads_in_progress=lambda: self.reads_in_progress,
             token=token,
             last_activity=lambda: self.last_tool_call,
-            quiet_s=0 if use_direct else self.config.push_quiet_s,
+            quiet_s=self.config.push_quiet_s,
         )
         listener = InboxListener(self.hub, self.notifier, self.hub.token, self.name)
         self._listener = asyncio.create_task(listener.run())

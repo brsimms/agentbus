@@ -8,7 +8,7 @@ from pathlib import Path
 
 from agentbus.proof import MIN_SECRET_CHARS
 
-DEFAULT_PUSH_QUIET_S = 0.025
+DEFAULT_PUSH_QUIET_S = 3.0
 
 
 class ConfigError(ValueError):
