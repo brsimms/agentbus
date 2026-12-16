@@ -10,11 +10,16 @@ way makes the open fail instead of escaping.
 
 import errno
 import os
+import stat
 from pathlib import Path
 
 
 class OutsideRoots(Exception):
     """The path isn't (or is no longer) inside a file root."""
+
+
+class FileTooLarge(Exception):
+    """The file exceeds the maximum blob size."""
 
 
 def base_dir(roots: tuple[Path, ...]) -> Path:
@@ -66,19 +71,35 @@ def _parent_fd(root: Path, real: Path) -> tuple[int, str]:
     return fd, parts[-1]
 
 
-def read_beneath(root: Path, real: Path) -> bytes:
+def read_beneath(root: Path, real: Path, max_bytes: int | None = None) -> bytes:
+    """Read a regular file beneath `root`. Opens non-blocking and checks `S_ISREG` on the fd
+    so FIFOs or special devices never block, and caps reads when `max_bytes` is set."""
     parent, name = _parent_fd(root, real)
     try:
         try:
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         except OSError as e:
             if e.errno == errno.ELOOP:
                 raise OutsideRoots(str(real)) from None
             raise
     finally:
         os.close(parent)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(real))
+        if max_bytes is not None and st.st_size > max_bytes:
+            raise FileTooLarge(max_bytes)
+    except BaseException:
+        os.close(fd)
+        raise
     with os.fdopen(fd, "rb") as f:
-        return f.read()
+        if max_bytes is None:
+            return f.read()
+        data = f.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise FileTooLarge(max_bytes)
+        return data
 
 
 def create_beneath(root: Path, real: Path, data: bytes) -> None:

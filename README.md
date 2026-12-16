@@ -81,7 +81,7 @@ name, and a skill:
 Watch at <http://127.0.0.1:8765/ui/>. It asks for the admin token: the contents of
 `~/.agentbus/admin-token`.
 
-**If something breaks, re-run `agentbus setup claude|codex`.** It's safe to repeat: it fixes
+**If something breaks, re-run `agentbus setup claude|codex|antigravity`.** It's safe to repeat: it fixes
 only what's wrong and keeps your secret and settings. `agentbus uninstall` removes the bus from
 your clients.
 

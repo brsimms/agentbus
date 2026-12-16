@@ -341,3 +341,52 @@ def test_swapping_the_root_or_an_ancestor_is_refused(tmp_path: Path, swap):
     with pytest.raises(fsroots.OutsideRoots):
         fsroots.create_beneath(got_root, new, b"x")
     assert sorted(p.name for p in (out_base / "proj").iterdir()) == ["dummy.txt"]
+
+
+async def test_put_blob_rejects_fifo_without_blocking(app, hub: Hub, tmp_path: Path):
+    import os
+
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    async with shims(hub, app, DEV) as (dev,):
+        await dev.call("join", name="developer")
+        with pytest.raises(ToolFailed, match=r"cannot_read:.*not a regular file"):
+            await dev.call("put_blob", path=str(fifo))
+    assert hub.db.conn().execute("SELECT count(*) FROM blobs").fetchone()[0] == 0
+
+
+async def test_put_blob_rejects_oversized_file_before_upload(tmp_path: Path, monkeypatch):
+    from agentbus.clock import FakeClock
+    from agentbus.hub.app import create_app
+    from agentbus.hub.config import HubConfig
+
+    cfg = HubConfig(
+        admin_token="test-admin-token",
+        db_path=tmp_path / "hub" / "hub.sqlite",
+        blob_dir=tmp_path / "hub" / "blobs",
+        archive_dir=tmp_path / "hub" / "archive",
+        allowed_hosts=frozenset({"hub"}),
+        max_blob_bytes=16,
+    )
+    small_app = create_app(cfg, clock=FakeClock())
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * 17)
+    ok = tmp_path / "ok.bin"
+    ok.write_bytes(b"x" * 16)
+    uploaded = []
+    async with small_app.router.lifespan_context(small_app):
+        small_hub = small_app.state.hub
+        async with shims(small_hub, small_app, DEV) as (dev,):
+            await dev.call("join", name="developer")
+            real_put = dev.shim.hub.put_blob
+
+            async def spy_put(*a, **kw):
+                uploaded.append(a)
+                return await real_put(*a, **kw)
+
+            monkeypatch.setattr(dev.shim.hub, "put_blob", spy_put)
+            with pytest.raises(ToolFailed, match="blob_too_large"):
+                await dev.call("put_blob", path=str(big))
+            assert uploaded == []  # rejected locally before reading/uploading
+            res = await dev.call("put_blob", path=str(ok))
+            assert res["size"] == 16 and len(uploaded) == 1

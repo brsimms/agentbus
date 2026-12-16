@@ -343,3 +343,30 @@ async def test_orphan_commands_show_stray_files_and_partial_failures(
     r = hub_cli("blobs", "delete-orphans", "--yes", ok=False)
     assert r.exit_code == 1 and "warning: 1 file(s) couldn't be removed" in r.output
     assert "g_gone/b_stray" in r.output and (d / "b_stray").exists()
+
+
+async def test_cli_encodes_path_segments(hub_cli, client, convo):
+    """Path metacharacters in CLI arguments stay inside the target route, never traversing."""
+    # Without encoding, `../groups#` would traverse out of the target route.
+    r = hub_cli("groups", "lock", "../groups#", ok=False)
+    assert r.exit_code == 1 and "not_found" in r.output
+    r = hub_cli("agents", "release", "default", "../../groups#", ok=False)
+    assert r.exit_code == 1 and "not_found" in r.output
+    r = hub_cli("sessions", "revoke", "../groups#", ok=False)
+    assert r.exit_code == 1 and "not_found" in r.output
+    r = hub_cli("export", "../../groups#", ok=False)
+    assert r.exit_code == 1 and "not_found" in r.output
+    # Empty and dot-segments fail cleanly instead of normalizing into parent routes.
+    for bad in ("", ".", ".."):
+        r = hub_cli("groups", "lock", bad, ok=False)
+        assert r.exit_code == 1 and "invalid" in r.output
+        r = hub_cli("agents", "release", "default", bad, ok=False)
+        assert r.exit_code == 1 and "invalid" in r.output
+        r = hub_cli("sessions", "revoke", bad, ok=False)
+        assert r.exit_code == 1 and "invalid" in r.output
+        r = hub_cli("export", bad, ok=False)
+        assert r.exit_code == 1 and "invalid" in r.output
+    # Normal names and IDs still round-trip cleanly after encoding.
+    assert "locked" in hub_cli("groups", "lock", "default").output
+    assert "open" in hub_cli("groups", "unlock", "default").output
+    assert convo["thread"] in hub_cli("export", convo["thread"]).output

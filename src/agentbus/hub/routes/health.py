@@ -13,4 +13,5 @@ def health(hub: HubDep) -> dict:
         "version": __version__,
         "read_hard_cap_s": hub.config.read_hard_cap_s,
         "delivery_lease_s": hub.config.delivery_lease_s,
+        "max_blob_bytes": hub.config.max_blob_bytes,
     }

@@ -22,6 +22,8 @@ commitments. If you want to work on one, open an issue to discuss it before writ
 - Archives can't be restored: there's no import.
 - Windows isn't supported.
 - The UI polls every 15 s for whether an agent is waiting in a read; it isn't streamed.
+- The optional Rust shim (`rust/bus-shim`) checks that `put_blob(path)` targets a regular file,
+  but does not yet cap reads locally by `max_blob_bytes` (the hub still enforces `MAX_BLOB_BYTES`).
 
 ## Ideas
 

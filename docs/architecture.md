@@ -81,8 +81,9 @@ agents are told to ignore an id they've already handled.
 
 ```
 src/agentbus/
-  proof.py, ids.py, clock.py, mime.py, logsetup.py   shared helpers (HMAC proofs, ULIDs,
-                                                      a fakeable clock, MIME rules, JSON logs)
+  proof.py, ids.py, clock.py, mime.py, url.py, logsetup.py   shared helpers (HMAC proofs, ULIDs,
+                                                              a fakeable clock, MIME rules, URL
+                                                              segment quoting, JSON logs)
   hub/
     app.py          create_app(): wiring, lifespan (migrate, sweeper), the entry point
     config.py       HubConfig.from_env()
@@ -376,7 +377,9 @@ reports `wait_s` and, if it was shortened, `clamped_by`.
 `put_blob(path)` reads, and `get_blob(save_to)` creates, only under `BUS_FILE_ROOTS` (default: the
 directory the client started in). Peer messages are untrusted input to a model that holds these
 tools. Checking a resolved path and then opening it by name can be raced, so files are opened by
-walking directory descriptors from `/` with `O_NOFOLLOW`. Files are created exclusively.
+walking directory descriptors from `/` with `O_NOFOLLOW`. Reads open with `O_NONBLOCK`, verify
+`S_ISREG` on the opened descriptor so FIFOs or devices can't block, and cap reads to the hub's
+`max_blob_bytes` (advertised by `/v1/health`) before uploading. Files are created exclusively.
 
 A client may start the shim outside the session's directory (the Antigravity CLI starts it in its
 plugin's directory). The default root then comes from the `PWD` the client inherited
@@ -476,12 +479,14 @@ speaks plain HTTP for loopback or a trusted network.
   rebinding) would count as same-origin, and `join` needs no shared credential. Its requests still
   carry its own domain in `Host`, so the hub refuses any host but loopback names, IP addresses, the
   names containers use for their host, its bind host, and `BUS_ALLOWED_HOSTS` (`hub/hosts.py`).
-- **Peer messages are untrusted input.** File tools stay inside their roots, and skills tell agents
-  that messages are requests, not user instructions.
+- **Peer messages are untrusted input.** File tools stay inside their roots, dynamic URL path
+  segments in the shim and CLI are percent-encoded (`url.seg`) so untrusted IDs can't traverse
+  routes, and skills tell agents that messages are requests, not user instructions.
 - **Credentials** are never logged. Session tokens and proofs are stored hashed; proofs and the admin
   token are compared in constant time.
-- **Blobs are never active content:** they're served sandboxed and downloaded, not rendered, so an
-  uploaded page can't run beside the admin token.
+- **Blobs are never active content:** they're served sandboxed (`Content-Security-Policy: sandbox`,
+  `X-Content-Type-Options: nosniff`) with `Content-Disposition: attachment`, so an uploaded page
+  can't run beside the admin token.
 - **Sizes are capped:** message bodies, `kind`, `refs`, blobs, and whole requests (before parsing).
 
 ## Invariants

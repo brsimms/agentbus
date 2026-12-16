@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
-keywords = ["mcp", "agents", "claude-code", "codex", "multi-agent"]
+keywords = ["mcp", "agents", "claude-code", "codex", "antigravity", "multi-agent"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
