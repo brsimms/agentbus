@@ -20,6 +20,7 @@ from agentbus.cli import live as live_check
 from agentbus.cli.install import claude_config_path, codex_config_path, desktop_config_path
 from agentbus.proof import MIN_SECRET_CHARS, new_secret
 from agentbus.shim import config as shim_config
+from agentbus.url import seg
 
 DEFAULT_URL = "http://127.0.0.1:8765"
 DEFAULT_TIMEOUT_S = 600
@@ -182,12 +183,12 @@ def groups_create(name: str, locked: bool = False) -> None:
 
 @groups_app.command("lock")
 def groups_lock(name: str) -> None:
-    _groups_table([call("POST", f"/v1/admin/groups/{name}/lock").json()])
+    _groups_table([call("POST", f"/v1/admin/groups/{seg(name)}/lock").json()])
 
 
 @groups_app.command("unlock")
 def groups_unlock(name: str) -> None:
-    _groups_table([call("POST", f"/v1/admin/groups/{name}/unlock").json()])
+    _groups_table([call("POST", f"/v1/admin/groups/{seg(name)}/unlock").json()])
 
 
 # agents
@@ -231,14 +232,14 @@ def agents_list(group: Annotated[str | None, typer.Option()] = None) -> None:
 @agents_app.command("release")
 def agents_release(group: str, name: str) -> None:
     """Reset the credential; the next join (from any installation) rebinds the same identity."""
-    call("POST", f"/v1/admin/identities/{group}/{name}/release")
+    call("POST", f"/v1/admin/identities/{seg(group)}/{seg(name)}/release")
     typer.echo(f"released {group}/{name}")
 
 
 @agents_app.command("retire")
 def agents_retire(group: str, name: str) -> None:
     """End the identity and free the name for a new, unrelated one."""
-    call("POST", f"/v1/admin/identities/{group}/{name}/retire")
+    call("POST", f"/v1/admin/identities/{seg(group)}/{seg(name)}/retire")
     typer.echo(f"retired {group}/{name}")
 
 
@@ -246,14 +247,14 @@ def agents_retire(group: str, name: str) -> None:
 def agents_read_only(
     group: str, name: str, on: Annotated[bool, typer.Option("--on/--off")] = True
 ) -> None:
-    call("POST", f"/v1/admin/identities/{group}/{name}/read-only", json={"read_only": on})
+    call("POST", f"/v1/admin/identities/{seg(group)}/{seg(name)}/read-only", json={"read_only": on})
     typer.echo(f"{group}/{name} read-only: {'on' if on else 'off'}")
 
 
 @agents_app.command("inbox")
 def agents_inbox(group: str, name: str) -> None:
     """Messages NAME hasn't acked yet (read-only view; leases nothing)."""
-    data = call("GET", f"/v1/admin/inbox-of/{group}/{name}").json()
+    data = call("GET", f"/v1/admin/inbox-of/{seg(group)}/{seg(name)}").json()
     if state.as_json:
         show(data)
         return
@@ -270,7 +271,7 @@ def agents_inbox(group: str, name: str) -> None:
 
 @sessions_app.command("revoke")
 def sessions_revoke(session_id: str) -> None:
-    call("POST", f"/v1/admin/sessions/{session_id}/revoke")
+    call("POST", f"/v1/admin/sessions/{seg(session_id)}/revoke")
     typer.echo(f"revoked {session_id}")
 
 
@@ -328,7 +329,7 @@ def export(
     """Render a thread transcript (e.g. to hand to a reviewing agent)."""
     r = call(
         "GET",
-        f"/v1/admin/export/thread/{thread}",
+        f"/v1/admin/export/thread/{seg(thread)}",
         params={
             "format": format,
             "inline_blobs": str(inline_blobs).lower(),
@@ -604,7 +605,7 @@ def groups_delete(
     params = {"force": force, "dump": not no_dump}
     _two_step(
         lambda dry: call(
-            "DELETE", f"/v1/admin/groups/{name}", params=params | {"dry_run": dry}
+            "DELETE", f"/v1/admin/groups/{seg(name)}", params=params | {"dry_run": dry}
         ).json(),
         dry_run=dry_run, yes=yes, risky=True, what=f"Delete group {name}",
     )  # fmt: skip
@@ -839,6 +840,9 @@ def uninstall(
     if bad := [c for c in chosen if c not in install.CLIENTS]:
         fail(f"unknown client(s) {', '.join(bad)}; use claude, codex, desktop and/or antigravity")
     report = install.Report()
+    if problem := install.check_server_name(name):
+        report.error(problem)
+        _finish(report, not dry_run)
     for client in chosen:
         if client == "claude":
             part = install.uninstall_claude(name=name, launcher=launcher, apply=not dry_run)

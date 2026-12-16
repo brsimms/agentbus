@@ -1399,3 +1399,30 @@ def test_doctor_live_runs_the_antigravity_shim(home, agy, tmp_path, monkeypatch)
         # Antigravity stops its MCP servers by closing stdin, not with a signal
         assert "[ok  ] Antigravity CLI live: session ended on stdin close" in out
         assert secret not in out
+
+
+@pytest.mark.parametrize("bad", ["", "bus; id", "bus name", "../bus", "bus$x", "a/b"])
+def test_setup_and_uninstall_reject_invalid_server_name(home, claude, roots, agy, bad):
+    for cmd in (
+        ["setup", "claude", "--name", bad],
+        ["setup", "codex", "--name", bad],
+        ["setup", "desktop", "--file-roots", str(roots), "--name", bad],
+        ["setup", "antigravity", "--name", bad],
+        ["uninstall", "claude", "--name", bad],
+        ["uninstall", "codex", "--name", bad],
+        ["uninstall", "desktop", "--name", bad],
+        ["uninstall", "antigravity", "--name", bad],
+    ):
+        r = runner.invoke(cli.app, cmd)
+        assert r.exit_code == 1, f"{cmd}: {r.output}"
+        assert "[FAIL]" in r.output and "--name" in r.output, r.output
+    assert claude.calls == []
+    assert not (home / ".local/bin/claude-bus").exists()
+
+
+def test_setup_accepts_valid_custom_server_name(home, claude):
+    r = setup("claude", "--name", "agent-bus_2")
+    assert r.exit_code == 0, r.output
+    assert claude.entry("agent-bus_2") is not None
+    script = (home / ".local/bin/claude-bus").read_text()
+    assert "server:agent-bus_2" in script and "mcp__agent-bus_2__confirm_delivery" in script

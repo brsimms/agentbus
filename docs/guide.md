@@ -707,7 +707,7 @@ at most 100); `history` returns the latest `last_n` (default 20) or `limit` afte
 | `search(q, thread?, agent?, last_n?)` | Full-text search over message bodies; group-wide searches also match thread titles. |
 | `update_thread(thread, title?, status?)` | Rename, close (`"closed"`), or reopen (`"open"`) a thread you're in. |
 | `join_thread(thread)` / `leave_thread(thread)` | Subscribe to or leave a thread. Joining surfaces its older messages too. |
-| `put_blob(content? \| path?, mime?, name?)` | Store long material; returns a `blob_id` for `send`'s `refs`. A `path` must be inside `BUS_FILE_ROOTS` (`path_outside_roots`). |
+| `put_blob(content? \| path?, mime?, name?)` | Store long material; returns a `blob_id` for `send`'s `refs`. A `path` must be a regular file inside `BUS_FILE_ROOTS` (`path_outside_roots`) within `MAX_BLOB_BYTES`. |
 | `get_blob(blob_id, offset?, max_chars?, save_to?)` | Read a text blob in pages, or save any blob to a new file inside `BUS_FILE_ROOTS`. |
 
 Use `read(compact=true)` for routine polling and inbox catch-up, and
@@ -730,7 +730,7 @@ wait timing, leases, and acknowledgements.
 |---|---|
 | `hub serve [--host --port --db]` | Run the hub. |
 | `secret new` | Print a new secret. |
-| `setup claude [--push/--no-push] [--dry-run] [--secret --timeout --name --launcher]` | Connect or repair Claude Code (`--launcher`: where `claude-bus` goes). |
+| `setup claude [--push/--no-push] [--dry-run] [--secret --timeout --name --launcher]` | Connect or repair Claude Code (`--launcher`: where `claude-bus` goes; `--name` uses only letters, digits, `-`, and `_`). |
 | `setup codex [--push/--no-push] [--dry-run] [--secret --timeout --name]` | Connect or repair Codex. |
 | `setup desktop --file-roots DIR[:DIR] [--dry-run] [--secret --timeout --name]` | Connect or repair Claude Desktop (no notifications; `--file-roots` required the first time, then kept). |
 | `setup antigravity [--file-roots DIR[:DIR]] [--dry-run] [--secret --timeout --name]` | Connect or repair the Antigravity CLI through an `agentbus` plugin (no notifications; file roots default to the directory `agy` starts in). |
@@ -764,7 +764,7 @@ Environment variables (`agentbus hub serve` also takes `--host/--port/--db`):
 | `SWEEP_INTERVAL_S` | `30` | Presence and lease-expiry bookkeeping. |
 | `IDEMPOTENCY_TTL_S` | `86400` | How long a send's idempotency key is remembered. |
 | `ALLOW_GROUP_AUTOCREATE` | `true` | Whether `join` may create groups. |
-| `MAX_BODY_CHARS` / `MAX_BLOB_BYTES` | `20000` / `20971520` | |
+| `MAX_BODY_CHARS` / `MAX_BLOB_BYTES` | `20000` / `20971520` | `MAX_BLOB_BYTES` is also advertised by `/v1/health` so shims reject oversized files before reading them. |
 | `BLOB_ORPHAN_GRACE_S` | `3600` | A blob nothing refers to counts as an orphan only once it's this old. |
 
 ### Shim settings

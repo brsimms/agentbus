@@ -36,6 +36,12 @@ async def test_round_trip(client, hub: Hub, dev):
     assert got.status_code == 200 and got.content == DATA
     assert got.headers["content-type"].startswith("text/x-diff")
     assert got.headers["x-blob-size"] == str(len(DATA))
+    assert got.headers["content-disposition"] == "attachment"
+    assert got.headers["x-content-type-options"] == "nosniff"
+    assert "sandbox" in got.headers["content-security-policy"]
+    admin_got = await client.get(f"/v1/admin/blobs/{body['blob_id']}", headers=ADMIN)
+    assert admin_got.status_code == 200 and admin_got.content == DATA
+    assert admin_got.headers["content-disposition"] == "attachment"
     meta = (await client.get(f"/v1/blobs/{body['blob_id']}/meta", headers=bearer(dev))).json()
     assert meta == {
         "blob_id": body["blob_id"],

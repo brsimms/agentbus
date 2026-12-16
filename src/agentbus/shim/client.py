@@ -6,6 +6,8 @@ from typing import Any
 
 import httpx
 
+from agentbus.url import seg
+
 log = logging.getLogger("agentbus.shim")
 
 RETRY_DELAYS_S = (0.2, 0.5, 1.0)  # three retries after the first attempt
@@ -132,11 +134,13 @@ class HubClient:
 
     async def ack(self, delivery_id: str, timeout: float | None = None) -> dict:
         return await self.request(
-            "POST", f"/v1/deliveries/{delivery_id}/ack", retry=True, timeout=timeout
+            "POST", f"/v1/deliveries/{seg(delivery_id)}/ack", retry=True, timeout=timeout
         )
 
     async def cancel(self, delivery_id: str, timeout: float | None = None) -> dict:
-        return await self.request("POST", f"/v1/deliveries/{delivery_id}/cancel", timeout=timeout)
+        return await self.request(
+            "POST", f"/v1/deliveries/{seg(delivery_id)}/cancel", timeout=timeout
+        )
 
     # blobs (raw bodies, so not through `request`)
 
@@ -166,11 +170,11 @@ class HubClient:
         return _json(resp)
 
     async def blob_meta(self, blob_id: str) -> dict:
-        return await self.request("GET", f"/v1/blobs/{blob_id}/meta")
+        return await self.request("GET", f"/v1/blobs/{seg(blob_id)}/meta")
 
     async def get_blob(
         self, blob_id: str, offset: int | None = None, max_bytes: int | None = None
     ) -> bytes:
         params = {k: v for k, v in (("offset", offset), ("max_bytes", max_bytes)) if v is not None}
-        resp = await self._raw("GET", f"/v1/blobs/{blob_id}", params=params, timeout=120)
+        resp = await self._raw("GET", f"/v1/blobs/{seg(blob_id)}", params=params, timeout=120)
         return resp.content

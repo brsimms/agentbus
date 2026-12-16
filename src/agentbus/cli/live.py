@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 
 from agentbus.cli import install
+from agentbus.url import seg
 
 CLIENT_TIMEOUT_MARGIN_S = 15  # the shim keeps waits this far under the client timeout
 GROUP = "doctor"
@@ -170,7 +171,7 @@ def run(
         deadline = time.monotonic() + 5
         state = None
         while time.monotonic() < deadline:
-            ds = admin("GET", f"/v1/admin/threads/{posted['thread']}/deliveries").json()
+            ds = admin("GET", f"/v1/admin/threads/{seg(posted['thread'])}/deliveries").json()
             state = ds[-1]["state"] if ds else None
             if state == "acked":
                 break
@@ -209,5 +210,5 @@ def run(
         # 6. leave nothing behind but the (harmless) doctor group, and only what this run made
         if joined_ok:
             with contextlib.suppress(Exception):  # best-effort; never mask the result
-                admin("POST", f"/v1/admin/identities/{GROUP}/{name}/retire")
+                admin("POST", f"/v1/admin/identities/{seg(GROUP)}/{seg(name)}/retire")
     return out

@@ -38,8 +38,11 @@ from agentbus.shim.direct import (
     private_socket,
 )
 from agentbus.shim.wake import ClientStdin, InboxListener, Notifier, codex_queue
+from agentbus.url import seg
 
 log = logging.getLogger("agentbus.shim")
+
+DEFAULT_MAX_BLOB_BYTES = 20 * 1024 * 1024
 
 CLIENT_TIMEOUT_MARGIN_S = 15  # waits end this far before the client gives up on the call
 SHUTDOWN_BUDGET_S = 0.25  # clients kill the shim soon after signalling it
@@ -107,6 +110,7 @@ class Shim:
         self.read_only = False
         self.read_hard_cap_s: float | None = None
         self.delivery_lease_s: float = 60  # from /v1/health; for the unsettled-delivery warning
+        self.max_blob_bytes: int = DEFAULT_MAX_BLOB_BYTES  # from /v1/health; caps put_blob(path)
         self._heartbeat: asyncio.Task | None = None
         self._shutdown = asyncio.Event()
         # Serializes end-old-session -> join -> install-new-session (one identity per shim).
@@ -171,6 +175,7 @@ class Shim:
             health = await self._call(self.hub.health())
             self.read_hard_cap_s = float(health["read_hard_cap_s"])
             self.delivery_lease_s = float(health.get("delivery_lease_s", 60))
+            self.max_blob_bytes = int(health.get("max_blob_bytes", DEFAULT_MAX_BLOB_BYTES))
         return self.read_hard_cap_s
 
     def wait_timeout(self, requested: float, cap: float) -> float:
@@ -719,7 +724,9 @@ class Shim:
             if title is None and status is None:
                 raise ToolError("bad_arguments: give title, status, or both")
             patch = {k: v for k, v in (("title", title), ("status", status)) if v is not None}
-            res = await shim._call(shim.hub.request("PATCH", f"/v1/threads/{thread}", json=patch))
+            res = await shim._call(
+                shim.hub.request("PATCH", f"/v1/threads/{seg(thread)}", json=patch)
+            )
             keep = ("id", "title", "status", "participants", "last_activity")
             out = {k: res[k] for k in keep}
             return shim._result(f"thread {thread}: {res['status']}, title {res['title']!r}", out)
@@ -728,14 +735,16 @@ class Shim:
         async def join_thread(thread: str) -> types.CallToolResult:
             """Subscribe your inbox to an existing thread (its older messages arrive too)."""
             shim._require_joined()
-            await shim._call(shim.hub.request("POST", f"/v1/threads/{thread}/participants"))
+            await shim._call(shim.hub.request("POST", f"/v1/threads/{seg(thread)}/participants"))
             return shim._result(f"joined thread {thread}", {"ok": True})
 
         @server.tool()
         async def leave_thread(thread: str) -> types.CallToolResult:
             """Unsubscribe your inbox from a thread."""
             shim._require_joined()
-            await shim._call(shim.hub.request("DELETE", f"/v1/threads/{thread}/participants/me"))
+            await shim._call(
+                shim.hub.request("DELETE", f"/v1/threads/{seg(thread)}/participants/me")
+            )
             return shim._result(f"left thread {thread}", {"ok": True})
 
         @server.tool()
@@ -782,11 +791,17 @@ class Shim:
             if content is not None:
                 data, mime = content.encode(), mime or "text/plain; charset=utf-8"
             else:
+                await shim._caps()
+                max_bytes = shim.max_blob_bytes
                 root, file = shim.within_roots(Path(path).expanduser())  # type: ignore[arg-type]
                 try:
-                    data = await anyio.to_thread.run_sync(fsroots.read_beneath, root, file)
+                    data = await anyio.to_thread.run_sync(
+                        fsroots.read_beneath, root, file, max_bytes
+                    )
                 except fsroots.OutsideRoots:
                     raise shim._outside_roots(Path(path)) from None  # type: ignore[arg-type]
+                except fsroots.FileTooLarge:
+                    raise ToolError(f"blob_too_large: at most {max_bytes} bytes") from None
                 except OSError as e:
                     raise ToolError(f"cannot_read: {file}: {e.strerror}") from e
                 mime = mime or guess_mime(file, data)

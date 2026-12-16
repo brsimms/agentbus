@@ -20,6 +20,7 @@ from agentbus.ids import new_id
 SAFE_BLOB_HEADERS = {
     "Content-Security-Policy": "sandbox; default-src 'none'",
     "X-Content-Type-Options": "nosniff",
+    "Content-Disposition": "attachment",
 }
 
 MAX_MIME_CHARS = 200

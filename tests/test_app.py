@@ -12,6 +12,7 @@ async def test_health(client: httpx.AsyncClient):
         "version": __version__,
         "read_hard_cap_s": 540,
         "delivery_lease_s": 60,
+        "max_blob_bytes": 20971520,
     }
 
 

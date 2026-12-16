@@ -207,6 +207,24 @@ def _check_new_secret(value: str) -> str | None:
     return None
 
 
+_SERVER_NAME = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def check_server_name(name: str) -> str | None:
+    """An MCP server `--name`: an error message, or None if it's safe for client configs,
+    tool prefixes (`mcp__<name>__`), and the `claude-bus` launcher script."""
+    if _SERVER_NAME.fullmatch(name) is None:
+        return f"--name {name!r} must be non-empty and use only letters, digits, '-' and '_'"
+    return None
+
+
+def _server_name_ok(name: str, report: Report) -> bool:
+    if problem := check_server_name(name):
+        report.error(problem)
+        return False
+    return True
+
+
 def _int(value: Any) -> int | None:
     try:
         n = int(float(value))
@@ -454,7 +472,7 @@ def setup_claude(
 ) -> Report:
     report = Report()
     launcher = launcher.expanduser()
-    if not _shim_ok(report):
+    if not _server_name_ok(name, report) or not _shim_ok(report):
         return report
     state = read_claude(name, report)
     if not state.readable:
@@ -797,7 +815,7 @@ def setup_codex(
     apply: bool,
 ) -> Report:
     report = Report()
-    if not _shim_ok(report):
+    if not _server_name_ok(name, report) or not _shim_ok(report):
         return report
     parsed = _codex_doc(report)
     if parsed is None:
@@ -961,7 +979,11 @@ def setup_desktop(
     apply: bool,
 ) -> Report:
     report = Report()
-    if not _desktop_platform_ok(report) or not _shim_ok(report):
+    if (
+        not _server_name_ok(name, report)
+        or not _desktop_platform_ok(report)
+        or not _shim_ok(report)
+    ):
         return report
     doc = _desktop_doc(report)
     if doc is None:
@@ -1139,7 +1161,7 @@ def setup_antigravity(
     apply: bool,
 ) -> Report:
     report = Report()
-    if not _platform_ok(AGY, report) or not _shim_ok(report):
+    if not _server_name_ok(name, report) or not _platform_ok(AGY, report) or not _shim_ok(report):
         return report
     if shutil.which("agy") is None:
         report.error(f"{AGY}: `agy` is not on PATH; install it (or fix PATH), then re-run setup")
@@ -1220,6 +1242,8 @@ def setup_antigravity(
 
 def uninstall_claude(*, name: str, launcher: Path, apply: bool) -> Report:
     report = Report()
+    if not _server_name_ok(name, report):
+        return report
     launcher = launcher.expanduser()
     state = read_claude(name, report)
     if state.readable:
@@ -1259,6 +1283,8 @@ def uninstall_claude(*, name: str, launcher: Path, apply: bool) -> Report:
 
 def uninstall_codex(*, name: str, apply: bool) -> Report:
     report = Report()
+    if not _server_name_ok(name, report):
+        return report
     path = codex_config_path()
     if not path.exists():
         report.ok(f"Codex: {path} doesn't exist; nothing to remove")
@@ -1288,7 +1314,7 @@ def uninstall_codex(*, name: str, apply: bool) -> Report:
 
 def uninstall_desktop(*, name: str, apply: bool) -> Report:
     report = Report()
-    if not _desktop_platform_ok(report):
+    if not _server_name_ok(name, report) or not _desktop_platform_ok(report):
         return report
     path = desktop_config_path()
     if not path.exists():
@@ -1314,7 +1340,7 @@ def uninstall_antigravity(*, name: str, apply: bool) -> Report:
     a different server than `name`. Setup's own copy of the plugin and the secret file stay with
     the saved state, like the other clients' secrets."""
     report = Report()
-    if not _platform_ok(AGY, report):
+    if not _server_name_ok(name, report) or not _platform_ok(AGY, report):
         return report
     if shutil.which("agy") is None:
         report.ok(f"{AGY}: `agy` is not on PATH; nothing to remove")

@@ -950,3 +950,29 @@ async def test_compact_inbox_max_page_retains_delivery_order_and_remaining_flag(
         assert not tail["has_more"] and "thread" not in tail
         assert [m["id"] for m in tail["messages"]] == expected[100:]
         assert tail["messages"][0]["thread"] == thread
+
+
+async def test_path_segments_are_encoded_and_normal_ids_round_trip(app, hub: Hub):
+    """Untrusted IDs must never traverse to other hub routes, while normal IDs still work."""
+    async with shims(hub, app, DEV, REV) as (dev, rev):
+        thread = await pair(dev, rev)
+        # Normal thread IDs round-trip cleanly.
+        updated = await dev.call("update_thread", thread=thread, title="renamed")
+        assert updated["id"] == thread and updated["title"] == "renamed"
+        await dev.call("leave_thread", thread=thread)
+        await dev.call("join_thread", thread=thread)
+        # Path traversal must stay inside the intended endpoint (404, never ending the session).
+        with pytest.raises(ToolFailed, match="not_found"):
+            await dev.call("join_thread", thread="../sessions/end#")
+        with pytest.raises(ToolFailed, match="not_found"):
+            await dev.call("leave_thread", thread="../sessions/end#")
+        with pytest.raises(ToolFailed, match="not_found"):
+            await dev.call("update_thread", thread="../sessions/end#", title="x")
+        # Session is still alive after traversal attempts.
+        assert (await dev.call("whoami"))["name"] == "developer"
+        # get_blob traversal must not hit /v1/inbox and lease rev's unread message.
+        with pytest.raises(ToolFailed, match="not_found"):
+            await rev.call("get_blob", blob_id="../inbox?wait=false#")
+        assert deliveries(hub) == []
+        got = await rev.call("read", compact=True)
+        assert [m["body"] for m in got["messages"]] == ["please review"]
