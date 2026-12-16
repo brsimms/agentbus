@@ -968,6 +968,16 @@ async def test_path_segments_are_encoded_and_normal_ids_round_trip(app, hub: Hub
             await dev.call("leave_thread", thread="../sessions/end#")
         with pytest.raises(ToolFailed, match="not_found"):
             await dev.call("update_thread", thread="../sessions/end#", title="x")
+        # Empty and dot-segments are rejected before building a URL so httpx can't normalize them.
+        for bad in ("", ".", ".."):
+            with pytest.raises(ToolFailed, match="bad_arguments"):
+                await dev.call("join_thread", thread=bad)
+            with pytest.raises(ToolFailed, match="bad_arguments"):
+                await dev.call("leave_thread", thread=bad)
+            with pytest.raises(ToolFailed, match="bad_arguments"):
+                await dev.call("update_thread", thread=bad, title="x")
+            with pytest.raises(ToolFailed, match="bad_arguments"):
+                await rev.call("get_blob", blob_id=bad)
         # Session is still alive after traversal attempts.
         assert (await dev.call("whoami"))["name"] == "developer"
         # get_blob traversal must not hit /v1/inbox and lease rev's unread message.

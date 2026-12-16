@@ -140,6 +140,13 @@ class Shim:
         if self.hub.token is None:
             raise ToolError("not_joined: call `join` first with the group and name you were given")
 
+    @staticmethod
+    def _seg(value: str, what: str) -> str:
+        try:
+            return seg(value)
+        except ValueError:
+            raise ToolError(f"bad_arguments: invalid {what} {value!r}") from None
+
     def _tool_error(self, e: Exception) -> ToolError:
         if isinstance(e, HubUnavailable):
             return ToolError(f"hub_unreachable: cannot reach {self.config.url}; tell the user")
@@ -725,7 +732,7 @@ class Shim:
                 raise ToolError("bad_arguments: give title, status, or both")
             patch = {k: v for k, v in (("title", title), ("status", status)) if v is not None}
             res = await shim._call(
-                shim.hub.request("PATCH", f"/v1/threads/{seg(thread)}", json=patch)
+                shim.hub.request("PATCH", f"/v1/threads/{shim._seg(thread, 'thread')}", json=patch)
             )
             keep = ("id", "title", "status", "participants", "last_activity")
             out = {k: res[k] for k in keep}
@@ -735,7 +742,9 @@ class Shim:
         async def join_thread(thread: str) -> types.CallToolResult:
             """Subscribe your inbox to an existing thread (its older messages arrive too)."""
             shim._require_joined()
-            await shim._call(shim.hub.request("POST", f"/v1/threads/{seg(thread)}/participants"))
+            await shim._call(
+                shim.hub.request("POST", f"/v1/threads/{shim._seg(thread, 'thread')}/participants")
+            )
             return shim._result(f"joined thread {thread}", {"ok": True})
 
         @server.tool()
@@ -743,7 +752,9 @@ class Shim:
             """Unsubscribe your inbox from a thread."""
             shim._require_joined()
             await shim._call(
-                shim.hub.request("DELETE", f"/v1/threads/{seg(thread)}/participants/me")
+                shim.hub.request(
+                    "DELETE", f"/v1/threads/{shim._seg(thread, 'thread')}/participants/me"
+                )
             )
             return shim._result(f"left thread {thread}", {"ok": True})
 
@@ -819,6 +830,7 @@ class Shim:
             with `save_to`) are written to a file on this machine instead, within
             `BUS_FILE_ROOTS`."""
             shim._require_joined()
+            shim._seg(blob_id, "blob_id")
             meta = await shim._call(shim.hub.blob_meta(blob_id))
             if save_to is not None:
                 root, dest = shim.within_roots(Path(save_to).expanduser(), new_file=True)

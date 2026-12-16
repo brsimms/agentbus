@@ -80,6 +80,14 @@ def fail(message: str, code: int = 1) -> None:
     raise typer.Exit(code)
 
 
+def _seg(value: str, what: str) -> str:
+    try:
+        return seg(value)
+    except ValueError:
+        fail(f"invalid {what} {value!r}")
+        raise AssertionError("unreachable") from None
+
+
 def call(method: str, path: str, **kw: Any) -> httpx.Response:
     if not state.token:
         fail("ADMIN_TOKEN is not set (export it, or pass --token)")
@@ -183,12 +191,12 @@ def groups_create(name: str, locked: bool = False) -> None:
 
 @groups_app.command("lock")
 def groups_lock(name: str) -> None:
-    _groups_table([call("POST", f"/v1/admin/groups/{seg(name)}/lock").json()])
+    _groups_table([call("POST", f"/v1/admin/groups/{_seg(name, 'group')}/lock").json()])
 
 
 @groups_app.command("unlock")
 def groups_unlock(name: str) -> None:
-    _groups_table([call("POST", f"/v1/admin/groups/{seg(name)}/unlock").json()])
+    _groups_table([call("POST", f"/v1/admin/groups/{_seg(name, 'group')}/unlock").json()])
 
 
 # agents
@@ -232,14 +240,14 @@ def agents_list(group: Annotated[str | None, typer.Option()] = None) -> None:
 @agents_app.command("release")
 def agents_release(group: str, name: str) -> None:
     """Reset the credential; the next join (from any installation) rebinds the same identity."""
-    call("POST", f"/v1/admin/identities/{seg(group)}/{seg(name)}/release")
+    call("POST", f"/v1/admin/identities/{_seg(group, 'group')}/{_seg(name, 'agent')}/release")
     typer.echo(f"released {group}/{name}")
 
 
 @agents_app.command("retire")
 def agents_retire(group: str, name: str) -> None:
     """End the identity and free the name for a new, unrelated one."""
-    call("POST", f"/v1/admin/identities/{seg(group)}/{seg(name)}/retire")
+    call("POST", f"/v1/admin/identities/{_seg(group, 'group')}/{_seg(name, 'agent')}/retire")
     typer.echo(f"retired {group}/{name}")
 
 
@@ -247,14 +255,18 @@ def agents_retire(group: str, name: str) -> None:
 def agents_read_only(
     group: str, name: str, on: Annotated[bool, typer.Option("--on/--off")] = True
 ) -> None:
-    call("POST", f"/v1/admin/identities/{seg(group)}/{seg(name)}/read-only", json={"read_only": on})
+    call(
+        "POST",
+        f"/v1/admin/identities/{_seg(group, 'group')}/{_seg(name, 'agent')}/read-only",
+        json={"read_only": on},
+    )
     typer.echo(f"{group}/{name} read-only: {'on' if on else 'off'}")
 
 
 @agents_app.command("inbox")
 def agents_inbox(group: str, name: str) -> None:
     """Messages NAME hasn't acked yet (read-only view; leases nothing)."""
-    data = call("GET", f"/v1/admin/inbox-of/{seg(group)}/{seg(name)}").json()
+    data = call("GET", f"/v1/admin/inbox-of/{_seg(group, 'group')}/{_seg(name, 'agent')}").json()
     if state.as_json:
         show(data)
         return
@@ -271,7 +283,7 @@ def agents_inbox(group: str, name: str) -> None:
 
 @sessions_app.command("revoke")
 def sessions_revoke(session_id: str) -> None:
-    call("POST", f"/v1/admin/sessions/{seg(session_id)}/revoke")
+    call("POST", f"/v1/admin/sessions/{_seg(session_id, 'session_id')}/revoke")
     typer.echo(f"revoked {session_id}")
 
 
@@ -329,7 +341,7 @@ def export(
     """Render a thread transcript (e.g. to hand to a reviewing agent)."""
     r = call(
         "GET",
-        f"/v1/admin/export/thread/{seg(thread)}",
+        f"/v1/admin/export/thread/{_seg(thread, 'thread')}",
         params={
             "format": format,
             "inline_blobs": str(inline_blobs).lower(),
@@ -602,10 +614,11 @@ def groups_delete(
     """Archive (or with --no-dump, delete) everything in a group, then the group. Refused while
     it has active agents or open threads, unless --force; better: lock it, end its sessions,
     then delete."""
+    encoded = _seg(name, "group")
     params = {"force": force, "dump": not no_dump}
     _two_step(
         lambda dry: call(
-            "DELETE", f"/v1/admin/groups/{seg(name)}", params=params | {"dry_run": dry}
+            "DELETE", f"/v1/admin/groups/{encoded}", params=params | {"dry_run": dry}
         ).json(),
         dry_run=dry_run, yes=yes, risky=True, what=f"Delete group {name}",
     )  # fmt: skip
