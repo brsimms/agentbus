@@ -1,3 +1,6 @@
+import tomllib
+from pathlib import Path
+
 import httpx
 from fastapi import FastAPI
 
@@ -14,6 +17,12 @@ async def test_health(client: httpx.AsyncClient):
         "delivery_lease_s": 60,
         "max_blob_bytes": 20971520,
     }
+
+
+def test_version_comes_from_pyproject():
+    # A stale install (pyproject changed without `uv sync`) would report the old version.
+    pyproject = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
+    assert __version__ == pyproject["project"]["version"]
 
 
 async def test_default_group_created_on_startup(app: FastAPI):

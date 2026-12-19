@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1 (2026-12-19)
+
 - Fixed a hub memory leak: each threadpool worker the hub retired kept its SQLite connection
   open, so memory grew while clients were connected until the process ran out. Connections of
   exited threads are now closed, and `agentbus stats` reports `db_connections`.
