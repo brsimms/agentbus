@@ -176,6 +176,7 @@ async def test_stats(client, hub: Hub, clock: FakeClock):
     r = (await client.get("/v1/admin/stats", headers=ADMIN)).json()
     assert r["tables"]["messages"] == 4 and r["tables"]["blobs"] == 1
     assert r["bytes"]["db"] > 0 and r["bytes"]["blobs"] == 4
+    assert r["db_connections"] >= 1
     assert r["events"]["oldest"] < r["events"]["newest"]
     assert r["deliveries"]["acked"] == 1 and r["deliveries"]["leased"] == 1
     await _archive(client)

@@ -1,6 +1,8 @@
 """SQLite access: one connection per thread, explicit transactions, schema migration.
 
 The hub runs repository calls in a threadpool, so each worker thread gets its own connection.
+The pool stops workers that sit idle and starts new ones under load, so a new connection first
+closes those whose thread has exited; otherwise each one (and its page cache) would be kept.
 Connections are in autocommit mode; writes go through `transaction()`, which takes the write
 lock up front (BEGIN IMMEDIATE) so read-modify-write sequences can't interleave.
 """
@@ -70,7 +72,8 @@ class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
         self._local = threading.local()
-        self._all: list[sqlite3.Connection] = []
+        # Every open connection with the thread that owns it, so close() and pruning can reach it
+        self._all: list[tuple[threading.Thread, sqlite3.Connection]] = []
         self._lock = threading.Lock()
 
     def conn(self) -> sqlite3.Connection:
@@ -83,8 +86,25 @@ class Database:
             c.execute("PRAGMA synchronous=NORMAL")
             self._local.conn = c
             with self._lock:
-                self._all.append(c)
+                self._prune_dead()
+                self._all.append((threading.current_thread(), c))
         return c
+
+    def _prune_dead(self) -> None:
+        """Close the connections of threads that have exited. Nothing else can use them: a
+        connection is only handed out to the thread that opened it."""
+        live = []
+        for owner, c in self._all:
+            if owner.is_alive():
+                live.append((owner, c))
+            else:
+                c.close()
+        self._all = live
+
+    def connection_count(self) -> int:
+        """Open connections, including those of exited threads not yet pruned."""
+        with self._lock:
+            return len(self._all)
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -139,7 +159,7 @@ class Database:
 
     def close(self) -> None:
         with self._lock:
-            for c in self._all:
+            for _, c in self._all:
                 c.close()
             self._all.clear()
         self._local = threading.local()

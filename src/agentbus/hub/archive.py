@@ -845,6 +845,8 @@ def stats(hub: Hub, group: str | None = None) -> dict[str, Any]:
         "blobs": sum(f.stat().st_size for f in blob_files),
     }
     out["archives"] = [{k: a[k] for k in ("name", "partial", "bytes")} for a in list_archives(hub)]
+    # About one per live threadpool worker; steady growth would mean connections are leaking.
+    out["db_connections"] = hub.db.connection_count()
     return out
 
 

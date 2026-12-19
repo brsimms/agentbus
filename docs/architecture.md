@@ -135,7 +135,10 @@ Other docs: the [user guide](guide.md), [the UI's internals](ui.md),
 ## Data model
 
 SQLite, in `schema.sql` (version 1) plus `db.MIGRATIONS`. Each thread has its own connection, and
-writes use `BEGIN IMMEDIATE`. Timestamps are UTC ISO strings from the hub's clock. Ids are prefixed
+writes use `BEGIN IMMEDIATE`. The threadpool stops idle workers and starts new ones under load, so
+opening a connection first closes those of threads that have exited; otherwise every retired
+worker would keep its connection and page cache, and memory would grow for as long as clients
+are connected. `agentbus stats` reports the open count (`db_connections`). Timestamps are UTC ISO strings from the hub's clock. Ids are prefixed
 ULIDs (`m_…`, `t_…`, `s_…`).
 
 | Table | Holds |

@@ -536,7 +536,7 @@ The hub keeps everything: messages, threads, and the event log are the audit rec
 agents' daily use, the database grows by a few megabytes a month.
 
 ```bash
-uv run agentbus stats                          # row counts, sizes, event span, delivery health, archives
+uv run agentbus stats                          # row counts, sizes, event span, delivery health, archives, open DB connections
 uv run agentbus archive --older-than 90 --dry-run
 uv run agentbus archive --older-than 90
 ```

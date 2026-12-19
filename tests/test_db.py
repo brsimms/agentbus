@@ -1,8 +1,13 @@
+import asyncio
 import sqlite3
+import threading
+import time
 from contextlib import closing
 from pathlib import Path
 
 import pytest
+from anyio._backends import _asyncio as anyio_asyncio
+from starlette.concurrency import run_in_threadpool
 
 from agentbus.clock import FakeClock
 from agentbus.hub import db as db_module
@@ -196,3 +201,60 @@ def test_live_name_unique_but_retired_names_reusable(db: Database):
     with db.transaction() as c:
         c.execute("UPDATE identities SET retired_at = 't' WHERE id = 'i_1'")
         _add_identity(c, "i_2", "g_1")
+
+
+def _conn_in_thread(db: Database) -> sqlite3.Connection:
+    """Open a connection on a thread that then exits, as an idle threadpool worker does."""
+    box: list[sqlite3.Connection] = []
+    t = threading.Thread(target=lambda: box.append(db.conn()))
+    t.start()
+    t.join()
+    return box[0]
+
+
+def test_dead_threads_connections_are_closed(db: Database):
+    # The hub's threadpool retires idle workers; their connections must not pile up, while a
+    # live worker's connection, mid-transaction, is left alone.
+    in_txn, pruned, done = threading.Event(), threading.Event(), threading.Event()
+    seen: list[int] = []
+
+    def live_worker() -> None:
+        with db.snapshot() as c:
+            seen.append(c.execute("SELECT count(*) FROM messages").fetchone()[0])
+            in_txn.set()
+            pruned.wait(5)
+            assert c.in_transaction
+            seen.append(c.execute("SELECT count(*) FROM messages").fetchone()[0])
+        done.set()
+
+    worker = threading.Thread(target=live_worker)
+    worker.start()
+    assert in_txn.wait(5)
+    exited = [_conn_in_thread(db) for _ in range(5)]
+    last = _conn_in_thread(db)  # opening it pruned the previous exited threads' connections
+    pruned.set()
+    worker.join(5)
+    assert done.is_set() and seen == [0, 0]
+    for c in exited:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            c.execute("SELECT 1")
+    assert last.execute("SELECT 1").fetchone()[0] == 1  # not pruned until the next opening
+    main = db.conn()  # this thread's own connection from the fixture's migrate()
+    assert main.execute("SELECT 1").fetchone()[0] == 1
+    assert db.connection_count() == 3  # this thread's, the worker's, and `last`
+
+
+async def test_threadpool_churn_keeps_connections_bounded(db: Database, monkeypatch):
+    # Concurrent calls start extra anyio workers; once idle they are stopped and replaced.
+    monkeypatch.setattr(anyio_asyncio.WorkerThread, "MAX_IDLE_TIME", 0.05)
+
+    def query() -> None:
+        db.conn().execute("SELECT count(*) FROM messages").fetchone()
+        time.sleep(0.01)
+
+    for _ in range(10):
+        await asyncio.gather(*(run_in_threadpool(query) for _ in range(5)))
+        await asyncio.sleep(0.1)
+        await run_in_threadpool(query)  # reuses one worker and stops the idle others
+    # One per live worker plus at most the batch of exited ones not yet pruned.
+    assert db.connection_count() <= threading.active_count() + 5

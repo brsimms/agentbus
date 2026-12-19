@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed a hub memory leak: each threadpool worker the hub retired kept its SQLite connection
+  open, so memory grew while clients were connected until the process ran out. Connections of
+  exited threads are now closed, and `agentbus stats` reports `db_connections`.
 - `/v1/health` now advertises `max_blob_bytes` so shims can reject oversized files locally.
 - `put_blob(path)` in the Python shim opens files non-blocking, requires regular files (rejecting
   FIFOs/devices without hanging), and caps reads to `max_blob_bytes` before uploading.

@@ -9,6 +9,7 @@ from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
 from agentbus.cli import main as cli
+from agentbus.hub import archive
 from tests.helpers import ADMIN_TOKEN, SECRET_B, ack, join, read, send
 
 SECRET_C = "secret-c-0123456789abcdefghijklmnopqrstuvwxyz"
@@ -256,9 +257,17 @@ def test_doctor_reports_file_roots(doctor, home):
     assert r.exit_code == 1 and "BUS_FILE_ROOTS is empty" in r.output
 
 
-async def test_stats_and_archive_commands(hub_cli, client, convo, clock):
+async def test_stats_and_archive_commands(hub_cli, client, convo, clock, monkeypatch):
     out = hub_cli("stats").output
     assert "TABLE" in out and "messages" in out and "deliveries:" in out
+    assert "open database connections" in out
+    # A hub from before db_connections existed still renders.
+    real = archive.stats
+    monkeypatch.setattr(archive, "stats", lambda *a: {
+        k: v for k, v in real(*a).items() if k != "db_connections"})  # fmt: skip
+    out = hub_cli("stats").output
+    assert "deliveries:" in out and "open database connections" not in out
+    monkeypatch.setattr(archive, "stats", real)
     clock.advance(3 * 86400)
     out = hub_cli("archive", "--older-than", "1", "--dry-run").output
     assert "would move" in out and "events" in out
