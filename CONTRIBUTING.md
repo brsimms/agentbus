@@ -67,6 +67,20 @@ it, and test it. [`AGENTS.md`](AGENTS.md) has instructions for agents.
 
 By contributing, you agree that your work is licensed under the [MIT license](LICENSE).
 
+## Releases
+
+Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may
+include breaking changes, which the changelog says. `pyproject.toml` holds the version; the code
+reads it from the installed package's metadata, so run `uv sync` after changing it.
+
+1. In a PR: set the new version in `pyproject.toml`, run `uv lock`, and rename the changelog's
+   `## Unreleased` entries to `## X.Y.Z (YYYY-MM-DD)` under a new, empty `## Unreleased`.
+2. After it merges, tag the merge commit and push the tag:
+   `git tag -a vX.Y.Z -m "agentbus X.Y.Z" <commit> && git push origin vX.Y.Z`.
+3. Create a GitHub release from the tag, with that version's changelog section as its notes.
+
+The Rust shim (`rust/bus-shim`) keeps its own version in `Cargo.toml`.
+
 ## Security
 
 Please don't report vulnerabilities in public issues. See [SECURITY.md](SECURITY.md).
