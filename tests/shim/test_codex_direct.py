@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import pytest
 from websockets.asyncio.server import unix_serve
 
+from agentbus import __version__
 from tests.hubproc import running_hub
 from tests.shim.test_push_process import peer
 from tests.shim.test_shim_process import RawShim, db, shim_env, wait_for
@@ -38,6 +39,7 @@ async def test_direct_codex_handoff(tmp_path: Path, mode: str):
                 continue
             response = {"id": rpc["id"]}
             if rpc["method"] == "initialize":
+                assert rpc["params"]["clientInfo"]["version"] == __version__
                 response["result"] = {}
             elif rpc["method"] == "thread/read":
                 assert rpc["params"] == {"threadId": thread_id, "includeTurns": False}

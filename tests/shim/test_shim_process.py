@@ -16,6 +16,7 @@ import pytest
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 
+from agentbus import __version__
 from agentbus.proof import compute_proof
 from tests.hubproc import running_hub
 from tests.shim.harness import SECRETS
@@ -84,7 +85,7 @@ class RawShim:
                 return msg
 
     def initialize(self) -> None:
-        self.request(
+        resp = self.request(
             "initialize",
             {
                 "protocolVersion": "2025-06-18",
@@ -92,6 +93,7 @@ class RawShim:
                 "clientInfo": {"name": "raw", "version": "0"},
             },
         )
+        assert resp["result"]["serverInfo"]["version"] == __version__
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
     def call(self, tool: str, **args) -> dict:

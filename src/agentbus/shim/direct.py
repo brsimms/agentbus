@@ -12,6 +12,7 @@ from pathlib import Path
 from websockets.asyncio.client import ClientConnection, unix_connect
 from websockets.exceptions import WebSocketException
 
+from agentbus import __version__
 from agentbus.shim.client import HubClient, HubError, HubUnavailable
 
 log = logging.getLogger("agentbus.shim")
@@ -69,7 +70,7 @@ class AppServer:
 
     async def prepare(self, thread_id: str) -> bool:
         await self.request("initialize", {"clientInfo": {
-            "name": "agentbus", "title": "AgentBus", "version": "0.1.0",
+            "name": "agentbus", "title": "AgentBus", "version": __version__,
         }})  # fmt: skip
         await self.wire.send('{"method":"initialized","params":{}}')
         result = await self.request("thread/read", {"threadId": thread_id, "includeTurns": False})

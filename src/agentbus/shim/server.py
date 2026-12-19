@@ -24,6 +24,7 @@ from mcp.server.stdio import stdio_server
 from mcp.shared.message import SessionMessage
 from ulid import ULID
 
+from agentbus import __version__
 from agentbus.logsetup import configure_logging
 from agentbus.mime import is_text
 from agentbus.proof import compute_proof
@@ -445,7 +446,7 @@ class Shim:
             instructions += DIRECT_INSTRUCTIONS
         if self.config.claude_direct:
             instructions += CLAUDE_DIRECT_INSTRUCTIONS
-        server = MCPServer("agentbus", instructions=instructions)
+        server = MCPServer("agentbus", version=__version__, instructions=instructions)
         shim = self
 
         @server.tool()
