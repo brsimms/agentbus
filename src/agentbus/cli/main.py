@@ -459,6 +459,7 @@ def stats() -> None:
                f"{r['events']['newest']}")  # fmt: skip
     typer.echo(f"database {_human_bytes(b['db'])} (+ WAL {_human_bytes(b['wal'])}), "
                f"blobs {_human_bytes(b['blobs'])}")  # fmt: skip
+    typer.echo(f"{r['db_connections']} open database connections")
     show(r, [[t, str(n)] for t, n in r["tables"].items()], ["TABLE", "ROWS"])
     d = r["deliveries"]
     typer.echo(

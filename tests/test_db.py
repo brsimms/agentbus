@@ -1,8 +1,13 @@
+import asyncio
 import sqlite3
+import threading
+import time
 from contextlib import closing
 from pathlib import Path
 
 import pytest
+from anyio._backends import _asyncio as anyio_asyncio
+from starlette.concurrency import run_in_threadpool
 
 from agentbus.clock import FakeClock
 from agentbus.hub import db as db_module
@@ -196,3 +201,40 @@ def test_live_name_unique_but_retired_names_reusable(db: Database):
     with db.transaction() as c:
         c.execute("UPDATE identities SET retired_at = 't' WHERE id = 'i_1'")
         _add_identity(c, "i_2", "g_1")
+
+
+def _conn_in_thread(db: Database) -> sqlite3.Connection:
+    """Open a connection on a thread that then exits, as an idle threadpool worker does."""
+    box: list[sqlite3.Connection] = []
+    t = threading.Thread(target=lambda: box.append(db.conn()))
+    t.start()
+    t.join()
+    return box[0]
+
+
+def test_dead_threads_connections_are_closed(db: Database):
+    # The hub's threadpool retires idle workers; their connections must not pile up.
+    dead = [_conn_in_thread(db) for _ in range(5)]
+    db.conn()  # this thread's connection already exists, so nothing new is opened
+    live = _conn_in_thread(db)  # opening one prunes the connections of exited threads
+    for c in dead:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            c.execute("SELECT 1")
+    assert db.connection_count() == 2  # this thread's, and the last (now exited) one
+    assert live.execute("SELECT 1").fetchone()[0] == 1
+
+
+async def test_threadpool_churn_keeps_connections_bounded(db: Database, monkeypatch):
+    # Concurrent calls start extra anyio workers; once idle they are stopped and replaced.
+    monkeypatch.setattr(anyio_asyncio.WorkerThread, "MAX_IDLE_TIME", 0.05)
+
+    def query() -> None:
+        db.conn().execute("SELECT count(*) FROM messages").fetchone()
+        time.sleep(0.01)
+
+    for _ in range(10):
+        await asyncio.gather(*(run_in_threadpool(query) for _ in range(5)))
+        await asyncio.sleep(0.1)
+        await run_in_threadpool(query)  # reuses one worker and stops the idle others
+    # One per live worker plus at most the batch of exited ones not yet pruned.
+    assert db.connection_count() <= threading.active_count() + 5
